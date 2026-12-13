@@ -137,6 +137,16 @@ public static class OptStats {
         m.Length = (uint)Marshal.SizeOf(m);
         return GlobalMemoryStatusEx(ref m) ? (int)m.Load : 0;
     }
+    public static double RamTotalBytes() {
+        MemStatus m = new MemStatus();
+        m.Length = (uint)Marshal.SizeOf(m);
+        return GlobalMemoryStatusEx(ref m) ? (double)m.TotalPhys : 0.0;
+    }
+    public static double RamAvailBytes() {
+        MemStatus m = new MemStatus();
+        m.Length = (uint)Marshal.SizeOf(m);
+        return GlobalMemoryStatusEx(ref m) ? (double)m.AvailPhys : 0.0;
+    }
     // Windows niega el foco a quien hizo clic en una ventana que no se activa: se toma prestado de la ventana activa
     public static void BringToFront(IntPtr hwnd) {
         uint me = GetCurrentThreadId(), other = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
@@ -591,12 +601,11 @@ function Clear-TempFiles {
 
 function Clear-StandbyMemory {
     if (-not $script:MemOk) { Log 'Liberar memoria no está disponible en este equipo.'; return }
-    $mem = { [double](Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).FreeAndZeroPageListBytes }
-    $before = & $mem
+    $before = if ($script:StatsOk) { [OptStats]::RamAvailBytes() } else { 0.0 }
     $code = [OptMem]::PurgeStandby()
-    $after = & $mem
+    $after = if ($script:StatsOk) { [OptStats]::RamAvailBytes() } else { 0.0 }
     if ($code -eq 0) {
-        $freed = [math]::Max(0, $after - $before)
+        $freed = [math]::Max(0.0, $after - $before)
         Log ('Memoria en espera liberada: {0:N0} MB pasaron a memoria libre.' -f ($freed / 1MB))
         return $freed
     } else {
@@ -1461,6 +1470,7 @@ function Stop-App {
     if ($script:Stopped) { return }
     $script:Stopped = $true
     try { Disable-Turbo } catch {}
+    try { Stop-TelemetryWorker } catch {}
     $script:Timer.Stop()
     $script:FastTimer.Stop()
     $script:WidgetTimer.Stop()
@@ -1503,8 +1513,43 @@ $ui.TurboSwitch.Add_Click({
     } catch { Log "Error en Modo Turbo: $($_.Exception.Message)" }
     Set-Busy $false
 })
-$ui.BtnPurge.Add_Click({ Set-Busy $true; try { Clear-StandbyMemory } catch { Log "Error: $($_.Exception.Message)" }; Set-Busy $false })
-$ui.BtnTempQuick.Add_Click({ Set-Busy $true; try { Clear-TempFiles } catch { Log "Error: $($_.Exception.Message)" }; Set-Busy $false })
+$ui.BtnPurge.Add_Click({
+    $ui.BtnPurge.IsEnabled = $false
+    Start-BgTask 'Liberar RAM caché' {
+        try {
+            $code = @"
+using System;
+using System.Runtime.InteropServices;
+public static class BgMem {
+    [StructLayout(LayoutKind.Sequential)] struct MS { public uint L, Load; public ulong TP, AP, TPg, APg, TV, AV, AE; }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MS m);
+    [DllImport("ntdll.dll")] static extern uint RtlAdjustPrivilege(int p, [MarshalAs(UnmanagedType.U1)] bool e, [MarshalAs(UnmanagedType.U1)] bool c, [MarshalAs(UnmanagedType.U1)] out bool pr);
+    [DllImport("ntdll.dll")] static extern uint NtSetSystemInformation(int c, ref int i, int l);
+    public static double Avail() { MS m = new MS(); m.L = (uint)Marshal.SizeOf(m); return GlobalMemoryStatusEx(ref m) ? (double)m.AP : 0; }
+    public static uint Purge() { bool pr; RtlAdjustPrivilege(13, true, false, out pr); int cmd = 4; return NtSetSystemInformation(80, ref cmd, 4); }
+}
+"@
+            Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue
+            $b = [BgMem]::Avail(); $r = [BgMem]::Purge(); Start-Sleep -Milliseconds 150; $a = [BgMem]::Avail()
+            if ($r -eq 0) { 'Memoria en espera liberada: {0:N0} MB pasaron a memoria libre.' -f ([math]::Max(0, $a - $b) / 1MB) }
+            else { 'No se pudo liberar la memoria en espera (código 0x{0:X}).' -f $r }
+        } catch { "Error: $($_.Exception.Message)" }
+    }
+    $ui.BtnPurge.IsEnabled = $true
+})
+$ui.BtnTempQuick.Add_Click({
+    Start-BgTask 'Limpiar temporales' {
+        $paths = @($env:TEMP, "$env:windir\Temp", "$env:windir\SoftwareDistribution\Download")
+        $before = 0; $after = 0
+        foreach ($p in $paths) {
+            if (-not (Test-Path $p)) { continue }
+            $before += (Get-ChildItem $p -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Get-ChildItem $p -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            $after += (Get-ChildItem $p -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        }
+        'Archivos temporales eliminados: {0:N0} MB liberados (los que estaban en uso se omiten).' -f ([math]::Max(0, $before - $after) / 1MB)
+    }
+})
 $ui.BtnVolQuick.Add_Click({ try { Set-MaxVolume } catch { Log "No se pudo cambiar el volumen: $($_.Exception.Message)" } })
 
 # --- Sistema -------------------------------------------------------------------------
@@ -1816,50 +1861,178 @@ $script:Tray.Add_MouseClick({
 })
 $script:Tray.Visible = $true
 
-# --- Monitor en vivo -------------------------------------------------------------------
-function Update-Monitor {
-    $cpu = $null; $ramPct = $null
-    try {
-        $cpu = [int](Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
-        $os = Get-CimInstance Win32_OperatingSystem
-        $total = $os.TotalVisibleMemorySize * 1KB
-        $used = $total - $os.FreePhysicalMemory * 1KB
-        $ramPct = [int](100 * $used / $total)
-    } catch {}
+# --- Telemetría en segundo plano (sin bloquear el hilo de la interfaz) -----------------
+$script:Tele = [hashtable]::Synchronized(@{
+    Running      = $true
+    GpuPct       = $null
+    GpuMem       = 0.0
+    TempC        = $null
+    TempSource   = ''
+    DiskPct      = 0
+    DiskFree     = 0.0
+    DiskTotal    = 0.0
+    DisksSummary = ''
+    LastCpu      = 0
+    LastRam      = 0
+})
 
-    if ($null -ne $cpu -and $null -ne $ramPct) {
-        $tip = "Optimizador PC - CPU $cpu% - RAM $ramPct%"
-        if ($script:TurboOn) { $tip += ' - TURBO' }
-        $script:Tray.Text = $tip
+function Start-TelemetryWorker {
+    if ($script:TelePS) { return }
+    $script:Tele.Running = $true
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = 'MTA'
+    $rs.ThreadOptions = 'ReuseThread'
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+        param($tele, $sysDrive)
+        $tick = 0
+        while ($tele.Running) {
+            # 1. Discos (instantáneo con .NET DriveInfo, sin WMI)
+            try {
+                $drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' }
+                $lines = @()
+                foreach ($d in $drives) {
+                    $tot = [double]$d.TotalSize
+                    $free = [double]$d.AvailableFreeSpace
+                    $pct = if ($tot -gt 0) { [int][math]::Round(100.0 * ($tot - $free) / $tot) } else { 0 }
+                    $name = $d.Name.TrimEnd('\')
+                    $lines += ("{0}  {1}% usado ({2:N1} GB libres)" -f $name, $pct, ($free / 1GB))
+                    if ($name -ieq $sysDrive) {
+                        $tele.DiskPct = $pct
+                        $tele.DiskFree = $free
+                        $tele.DiskTotal = $tot
+                    }
+                }
+                $tele.DisksSummary = ($lines -join "`n")
+            } catch {}
+
+            # 2. GPU (en segundo plano para nunca colgar la ventana ni el widget)
+            try {
+                $mem = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction Stop |
+                       Sort-Object { $_.DedicatedUsage + $_.SharedUsage } -Descending | Select-Object -First 1
+                if ($mem) {
+                    $tele.GpuMem = [double]$mem.DedicatedUsage + [double]$mem.SharedUsage
+                }
+                $eng = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D'" -ErrorAction Stop
+                if ($eng) {
+                    $tele.GpuPct = [int][math]::Min(100, ($eng | Measure-Object UtilizationPercentage -Sum).Sum)
+                }
+            } catch {
+                $tele.GpuPct = $null
+            }
+
+            # 3. Temperatura (cada 2 ciclos: LibreHardwareMonitor -> OpenHardwareMonitor -> ACPI -> ThermalZone -> SMART)
+            if ($tick % 2 -eq 0) {
+                $tempFound = $null
+                $tempSrc = ''
+                foreach ($ns in 'root/LibreHardwareMonitor', 'root/OpenHardwareMonitor') {
+                    if ($null -ne $tempFound) { break }
+                    try {
+                        $s = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'" -ErrorAction Stop |
+                             Where-Object { $_.Value -gt 5 -and $_.Value -lt 125 } |
+                             Sort-Object Value -Descending | Select-Object -First 1
+                        if ($s) { $tempFound = [math]::Round([double]$s.Value, 0); $tempSrc = $s.Name }
+                    } catch {}
+                }
+                if ($null -eq $tempFound) {
+                    try {
+                        $tz = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop |
+                              Select-Object -First 1
+                        if ($tz -and $tz.CurrentTemperature -gt 2732) {
+                            $c = ($tz.CurrentTemperature - 2732) / 10.0
+                            if ($c -gt 5 -and $c -lt 125) { $tempFound = [math]::Round($c, 0); $tempSrc = 'ACPI' }
+                        }
+                    } catch {}
+                }
+                if ($null -eq $tempFound) {
+                    try {
+                        $tzi = Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop |
+                               Where-Object { $_.Temperature -gt 273 } | Select-Object -First 1
+                        if ($tzi) {
+                            $c = [double]$tzi.Temperature - 273.15
+                            if ($c -gt 5 -and $c -lt 125) { $tempFound = [math]::Round($c, 0); $tempSrc = 'Sistema' }
+                        }
+                    } catch {}
+                }
+                if ($null -eq $tempFound) {
+                    try {
+                        foreach ($pd in (Get-PhysicalDisk -ErrorAction Stop)) {
+                            $rel = Get-StorageReliabilityCounter -PhysicalDisk $pd -ErrorAction SilentlyContinue
+                            if ($rel -and $rel.Temperature -gt 5 -and $rel.Temperature -lt 110) {
+                                $tempFound = [int]$rel.Temperature; $tempSrc = "Disco ($($pd.FriendlyName))"; break
+                            }
+                        }
+                    } catch {}
+                }
+                $tele.TempC = $tempFound
+                $tele.TempSource = $tempSrc
+            }
+
+            $tick++
+            for ($i = 0; $i -lt 25 -and $tele.Running; $i++) { Start-Sleep -Milliseconds 100 }
+        }
+    }).AddArgument($script:Tele).AddArgument($env:SystemDrive)
+    $script:TeleRS = $rs
+    $script:TelePS = $ps
+    $script:TeleHandle = $ps.BeginInvoke()
+}
+
+function Stop-TelemetryWorker {
+    $script:Tele.Running = $false
+    if ($script:TelePS) {
+        try { $script:TelePS.Stop() } catch {}
+        try { $script:TelePS.Dispose() } catch {}
+        $script:TelePS = $null
     }
+    if ($script:TeleRS) {
+        try { $script:TeleRS.Close(); $script:TeleRS.Dispose() } catch {}
+        $script:TeleRS = $null
+    }
+}
+
+# --- Monitor en vivo (solo lectura en memoria: <1 ms, cero bloqueos) -------------------
+function Update-Monitor {
+    $cpu = if ($script:StatsOk) { [OptStats]::Cpu() } else { 0 }
+    $ramPct = if ($script:StatsOk) { [OptStats]::Ram() } else { 0 }
+    $total = if ($script:StatsOk) { [OptStats]::RamTotalBytes() } else { 0.0 }
+    $avail = if ($script:StatsOk) { [OptStats]::RamAvailBytes() } else { 0.0 }
+    $used = [math]::Max(0.0, $total - $avail)
+    $script:Tele.LastCpu = $cpu
+    $script:Tele.LastRam = $ramPct
+
+    $tip = "Optimizador PC - CPU $cpu% - RAM $ramPct%"
+    if ($script:TurboOn) { $tip += ' - TURBO' }
+    $script:Tray.Text = $tip
+
     if (-not $window.IsVisible -or -not $script:Initialized) { return }
 
-    if ($null -ne $cpu) { $ui.CpuText.Text = "$cpu%"; $ui.CpuBar.Value = $cpu }
-    if ($null -ne $ramPct) {
-        $ui.RamText.Text = "$ramPct%"
-        $ui.RamBar.Value = $ramPct
-        $ui.RamSub.Text = "$(Format-GB $used) de $(Format-GB $total) en uso"
-    }
-    try {
-        $mem = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction Stop |
-               Sort-Object { $_.DedicatedUsage + $_.SharedUsage } -Descending | Select-Object -First 1
-        # Las GPU integradas casi no usan memoria "dedicada": se suma la compartida
-        $gpuMem = [double]$mem.DedicatedUsage + [double]$mem.SharedUsage
-        $eng = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE '%engtype_3D'" -ErrorAction Stop
-        $gpu = [int][math]::Min(100, ($eng | Measure-Object UtilizationPercentage -Sum).Sum)
+    $ui.CpuText.Text = "$cpu%"; $ui.CpuBar.Value = $cpu
+    $ui.RamText.Text = "$ramPct%"
+    $ui.RamBar.Value = $ramPct
+    if ($total -gt 0) { $ui.RamSub.Text = "$(Format-GB $used) de $(Format-GB $total) en uso" }
+
+    $gpu = $script:Tele.GpuPct
+    $gpuMem = $script:Tele.GpuMem
+    if ($null -ne $gpu) {
         $ui.GpuText.Text = "$gpu%"
         $ui.GpuBar.Value = $gpu
         $ui.GpuSub.Text = "Memoria: $(Format-GB $gpuMem) · $($script:Hw.GpuName)"
-    } catch { $ui.GpuText.Text = 'N/D'; $ui.GpuSub.Text = "$($script:Hw.GpuName)" }
-    try {
-        $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'"
-        $usedPct = [int](100 * ($disk.Size - $disk.FreeSpace) / $disk.Size)
-        $ui.DiskText.Text = Format-GB $disk.FreeSpace
+    } else {
+        $ui.GpuText.Text = 'N/D'
+        $ui.GpuBar.Value = 0
+        $ui.GpuSub.Text = "$($script:Hw.GpuName)"
+    }
+
+    if ($script:Tele.DiskTotal -gt 0) {
+        $usedPct = [int]$script:Tele.DiskPct
+        $ui.DiskText.Text = Format-GB $script:Tele.DiskFree
         $ui.DiskBar.Value = $usedPct
         $ui.DiskBar.Foreground = if ($usedPct -ge 90) { [System.Windows.Media.Brushes]::OrangeRed } else { $window.FindResource('Accent') }
         $kind = if ($script:Hw.SysHdd) { 'HDD' } else { 'SSD' }
         $ui.DiskSub.Text = "libres en $env:SystemDrive ($kind) · $usedPct% usado"
-    } catch {}
+    }
 }
 
 $script:Tick = 0
@@ -1877,43 +2050,35 @@ $script:FastTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:FastTimer.Interval = [TimeSpan]::FromMilliseconds(500)
 $script:FastTimer.Add_Tick({ if ($script:ShowEvent.WaitOne(0)) { Show-Main } })
 
-# --- Widget flotante -------------------------------------------------------------------
+# --- Widget flotante (barra vertical con gráficos de torta: CPU, RAM, GPU, Temp, Discos) -
 [xml]$widgetXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Widget Optimizador PC" Width="240" Height="112"
+        Title="Widget Optimizador PC" Width="112" SizeToContent="Height"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
         ShowInTaskbar="False" Topmost="True" ShowActivated="False"
-        Foreground="#E0E6ED" FontFamily="Segoe UI" FontSize="11.5" UseLayoutRounding="True">
+        Foreground="#E6ECF5" FontFamily="Segoe UI" FontSize="11" UseLayoutRounding="True">
   <Window.Resources>
-    <Style x:Key="Label" TargetType="TextBlock">
+    <Style x:Key="PieLabel" TargetType="TextBlock">
       <Setter Property="Foreground" Value="#9AA4B2"/>
+      <Setter Property="FontSize" Value="9.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,3,0,0"/>
+    </Style>
+    <Style x:Key="PieVal" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#F8FAFC"/>
+      <Setter Property="FontSize" Value="10.5"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Width" Value="30"/>
-    </Style>
-    <Style x:Key="Value" TargetType="TextBlock">
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="HorizontalAlignment" Value="Right"/>
-    </Style>
-    <Style x:Key="Track" TargetType="Border">
-      <Setter Property="Background" Value="#24FFFFFF"/>
-      <Setter Property="CornerRadius" Value="3"/>
-      <Setter Property="Height" Value="6"/>
-      <Setter Property="Width" Value="84"/>
-      <Setter Property="HorizontalAlignment" Value="Left"/>
-    </Style>
-    <Style x:Key="Fill" TargetType="Border">
-      <Setter Property="Background" Value="#76B900"/>
-      <Setter Property="CornerRadius" Value="3"/>
-      <Setter Property="Width" Value="0"/>
-      <Setter Property="HorizontalAlignment" Value="Left"/>
     </Style>
     <Style x:Key="WTitle" TargetType="Button">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Focusable" Value="False"/>
       <Setter Property="Foreground" Value="#9AA4B2"/>
       <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
-      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="FontSize" Value="9.5"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
@@ -1933,9 +2098,9 @@ $script:FastTimer.Add_Tick({ if ($script:ShowEvent.WaitOne(0)) { Show-Main } })
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Grid Width="44" Height="44" Background="Transparent">
+            <Grid Width="36" Height="36" Background="Transparent">
               <Ellipse Fill="#0B0E14" Stroke="#4D5568"/>
-              <Grid x:Name="Cap" Margin="5" RenderTransformOrigin="0.5,0.5">
+              <Grid x:Name="Cap" Margin="4" RenderTransformOrigin="0.5,0.5">
                 <Ellipse>
                   <Ellipse.Fill>
                     <RadialGradientBrush GradientOrigin="0.38,0.28" Center="0.5,0.5" RadiusX="0.62" RadiusY="0.62">
@@ -1951,7 +2116,7 @@ $script:FastTimer.Add_Tick({ if ($script:ShowEvent.WaitOne(0)) { Show-Main } })
               </Grid>
             </Grid>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Glow" Property="Opacity" Value="0.15"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Glow" Property="Opacity" Value="0.16"/></Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="Cap" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.86" ScaleY="0.86"/></Setter.Value></Setter>
                 <Setter TargetName="Shade" Property="Opacity" Value="0.3"/>
@@ -1966,41 +2131,97 @@ $script:FastTimer.Add_Tick({ if ($script:ShowEvent.WaitOne(0)) { Show-Main } })
       </Setter>
     </Style>
   </Window.Resources>
-  <Border x:Name="WidgetRoot" Background="#EE141A24" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="12" Padding="12,4,6,8" ToolTip="Arrastra para mover">
-    <DockPanel>
-    <DockPanel DockPanel.Dock="Top">
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-        <Button x:Name="WOpen" Style="{StaticResource WTitle}" Content="&#xE8A7;" AutomationProperties.Name="Abrir panel" ToolTip="Abrir panel"/>
-        <Button x:Name="WMin" Style="{StaticResource WTitle}" Content="&#xE921;" AutomationProperties.Name="Minimizar widget" ToolTip="Minimizar"/>
-        <Button x:Name="WClose" Style="{StaticResource WTitle}" Content="&#xE8BB;" AutomationProperties.Name="Cerrar widget" ToolTip="Cerrar (vuelve desde el icono de la bandeja)"/>
+
+  <Border x:Name="WidgetRoot" Background="#EE121822" BorderBrush="#30FFFFFF" BorderThickness="1" CornerRadius="16" Padding="10,7,10,9" ToolTip="Arrastra para mover">
+    <DockPanel LastChildFill="True">
+      <!-- Barra superior -->
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="WOpen" Style="{StaticResource WTitle}" Content="&#xE8A7;" AutomationProperties.Name="Abrir panel" ToolTip="Abrir Optimizador PC"/>
+          <Button x:Name="WMin" Style="{StaticResource WTitle}" Content="&#xE921;" AutomationProperties.Name="Minimizar widget" ToolTip="Minimizar"/>
+          <Button x:Name="WClose" Style="{StaticResource WTitle}" Content="&#xE8BB;" AutomationProperties.Name="Cerrar widget" ToolTip="Cerrar (vuelve desde la bandeja)"/>
+        </StackPanel>
+        <TextBlock x:Name="WMiniText" VerticalAlignment="Center" FontSize="10.5" Foreground="#B7F051" FontWeight="SemiBold" Margin="2,0,4,0" Visibility="Collapsed"/>
+      </DockPanel>
+
+      <!-- Cuerpo vertical con 5 gráficos de torta perfectamente concéntricos -->
+      <StackPanel x:Name="WBody" Orientation="Vertical" HorizontalAlignment="Center">
+        <!-- 1. CPU -->
+        <StackPanel x:Name="WCpuWrap" Margin="0,2,0,5" ToolTip="Uso de CPU">
+          <Grid Width="50" Height="50" HorizontalAlignment="Center">
+            <Canvas Width="50" Height="50">
+              <Ellipse Canvas.Left="1" Canvas.Top="1" Width="48" Height="48" Stroke="#24FFFFFF" StrokeThickness="6" Fill="#16000000"/>
+              <Path x:Name="WCpuFill" Fill="#2876B900"/>
+              <Path x:Name="WCpuArc" Stroke="#76B900" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBlock x:Name="WCpuText" Style="{StaticResource PieVal}" Text="--%"/>
+          </Grid>
+          <TextBlock Style="{StaticResource PieLabel}" Text="CPU"/>
+        </StackPanel>
+
+        <!-- 2. RAM -->
+        <StackPanel x:Name="WRamWrap" Margin="0,2,0,5" ToolTip="Uso de Memoria RAM">
+          <Grid Width="50" Height="50" HorizontalAlignment="Center">
+            <Canvas Width="50" Height="50">
+              <Ellipse Canvas.Left="1" Canvas.Top="1" Width="48" Height="48" Stroke="#24FFFFFF" StrokeThickness="6" Fill="#16000000"/>
+              <Path x:Name="WRamFill" Fill="#2838BDF8"/>
+              <Path x:Name="WRamArc" Stroke="#38BDF8" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBlock x:Name="WRamText" Style="{StaticResource PieVal}" Text="--%"/>
+          </Grid>
+          <TextBlock Style="{StaticResource PieLabel}" Text="RAM"/>
+        </StackPanel>
+
+        <!-- 3. GPU -->
+        <StackPanel x:Name="WGpuWrap" Margin="0,2,0,5" ToolTip="Uso de GPU">
+          <Grid Width="50" Height="50" HorizontalAlignment="Center">
+            <Canvas Width="50" Height="50">
+              <Ellipse Canvas.Left="1" Canvas.Top="1" Width="48" Height="48" Stroke="#24FFFFFF" StrokeThickness="6" Fill="#16000000"/>
+              <Path x:Name="WGpuFill" Fill="#28A78BFA"/>
+              <Path x:Name="WGpuArc" Stroke="#A78BFA" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBlock x:Name="WGpuText" Style="{StaticResource PieVal}" Text="N/D"/>
+          </Grid>
+          <TextBlock Style="{StaticResource PieLabel}" Text="GPU"/>
+        </StackPanel>
+
+        <!-- 4. TEMPERATURA -->
+        <StackPanel x:Name="WTempWrap" Margin="0,2,0,5" ToolTip="Temperatura del sistema">
+          <Grid Width="50" Height="50" HorizontalAlignment="Center">
+            <Canvas Width="50" Height="50">
+              <Ellipse Canvas.Left="1" Canvas.Top="1" Width="48" Height="48" Stroke="#24FFFFFF" StrokeThickness="6" Fill="#16000000"/>
+              <Path x:Name="WTempFill" Fill="#28F59E0B"/>
+              <Path x:Name="WTempArc" Stroke="#F59E0B" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBlock x:Name="WTempText" Style="{StaticResource PieVal}" Text="N/D"/>
+          </Grid>
+          <TextBlock Style="{StaticResource PieLabel}" Text="TEMP"/>
+        </StackPanel>
+
+        <!-- 5. DISCOS -->
+        <StackPanel x:Name="WDiskWrap" Margin="0,2,0,6" ToolTip="Uso de Discos">
+          <Grid Width="50" Height="50" HorizontalAlignment="Center">
+            <Canvas Width="50" Height="50">
+              <Ellipse Canvas.Left="1" Canvas.Top="1" Width="48" Height="48" Stroke="#24FFFFFF" StrokeThickness="6" Fill="#16000000"/>
+              <Path x:Name="WDiskFill" Fill="#2814B8A6"/>
+              <Path x:Name="WDiskArc" Stroke="#14B8A6" StrokeThickness="6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBlock x:Name="WDiskText" Style="{StaticResource PieVal}" Text="--%"/>
+          </Grid>
+          <TextBlock Style="{StaticResource PieLabel}" Text="DISCOS"/>
+        </StackPanel>
+
+        <!-- Separador + Red compacta + Pulsador RAM -->
+        <Border Height="1" Background="#24FFFFFF" Margin="2,0,2,5"/>
+        <TextBlock x:Name="WNetText" HorizontalAlignment="Center" FontSize="9.5" Foreground="#9AA4B2" Text="↓ 0 KB/s" Margin="0,0,0,5"/>
+        <StackPanel HorizontalAlignment="Center">
+          <Button x:Name="WPurge" Style="{StaticResource Pulsador}" AutomationProperties.Name="Liberar RAM caché"
+                  ToolTip="Liberar RAM caché (memoria en espera)">
+            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE945;" FontSize="12.5" Foreground="#101408"/>
+          </Button>
+          <TextBlock x:Name="WPurgeText" Text="Liberar" FontSize="9.5" HorizontalAlignment="Center" Foreground="#9AA4B2" Margin="0,2,0,0"/>
+        </StackPanel>
       </StackPanel>
-      <TextBlock x:Name="WMiniText" VerticalAlignment="Center" Visibility="Collapsed"/>
-    </DockPanel>
-    <Grid x:Name="WBody">
-      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
-      <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-      <DockPanel>
-        <TextBlock Style="{StaticResource Label}" Text="CPU"/>
-        <TextBlock x:Name="WCpuText" Style="{StaticResource Value}" DockPanel.Dock="Right" Text="-"/>
-        <Border Style="{StaticResource Track}"><Border x:Name="WCpuBar" Style="{StaticResource Fill}"/></Border>
-      </DockPanel>
-      <DockPanel Grid.Row="1">
-        <TextBlock Style="{StaticResource Label}" Text="RAM"/>
-        <TextBlock x:Name="WRamText" Style="{StaticResource Value}" DockPanel.Dock="Right" Text="-"/>
-        <Border Style="{StaticResource Track}"><Border x:Name="WRamBar" Style="{StaticResource Fill}"/></Border>
-      </DockPanel>
-      <DockPanel Grid.Row="2">
-        <TextBlock Style="{StaticResource Label}" Text="Red"/>
-        <TextBlock x:Name="WNetText" VerticalAlignment="Center" FontSize="10.5" Text="-"/>
-      </DockPanel>
-      <StackPanel Grid.Column="1" Grid.RowSpan="3" HorizontalAlignment="Center" VerticalAlignment="Center">
-        <Button x:Name="WPurge" Style="{StaticResource Pulsador}" AutomationProperties.Name="Liberar RAM caché"
-                ToolTip="Liberar RAM caché (memoria en espera)">
-          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE945;" FontSize="14" Foreground="#101408"/>
-        </Button>
-        <TextBlock x:Name="WPurgeText" Text="Liberar" FontSize="10.5" HorizontalAlignment="Center" Foreground="#9AA4B2"/>
-      </StackPanel>
-    </Grid>
     </DockPanel>
   </Border>
 </Window>
@@ -2008,7 +2229,9 @@ $script:FastTimer.Add_Tick({ if ($script:ShowEvent.WaitOne(0)) { Show-Main } })
 
 $script:Widget = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $widgetXaml))
 $wg = @{}
-foreach ($n in 'WidgetRoot', 'WCpuText', 'WCpuBar', 'WRamText', 'WRamBar', 'WNetText', 'WPurge', 'WPurgeText', 'WOpen', 'WMin', 'WClose', 'WBody', 'WMiniText') { $wg[$n] = $script:Widget.FindName($n) }
+foreach ($n in 'WidgetRoot', 'WCpuArc', 'WCpuFill', 'WCpuText', 'WCpuWrap', 'WRamArc', 'WRamFill', 'WRamText', 'WRamWrap', 'WGpuArc', 'WGpuFill', 'WGpuText', 'WGpuWrap', 'WTempArc', 'WTempFill', 'WTempText', 'WTempWrap', 'WDiskArc', 'WDiskFill', 'WDiskText', 'WDiskWrap', 'WNetText', 'WPurge', 'WPurgeText', 'WOpen', 'WMin', 'WClose', 'WBody', 'WMiniText') {
+    $wg[$n] = $script:Widget.FindName($n)
+}
 
 function Format-Rate([double]$bytesPerSec) {
     if ($bytesPerSec -ge 1MB) { '{0:N1} MB/s' -f ($bytesPerSec / 1MB) } else { '{0:N0} KB/s' -f ($bytesPerSec / 1KB) }
@@ -2025,23 +2248,122 @@ function Get-NetBytes {
     @{ Rx = $rx; Tx = $tx; Time = [DateTime]::UtcNow }
 }
 
-function Set-WidgetBar($bar, $text, [int]$pct) {
-    $text.Text = "$pct%"
-    $bar.Width = 84 * $pct / 100
-    $bar.Background = if ($pct -ge 90) { [System.Windows.Media.Brushes]::OrangeRed } else { $script:WidgetAccent }
+# Dibuja gráfico de torta concéntrico (sector relleno + anillo exterior) en Canvas 50x50 (centro 25,25, radio 21)
+$script:PieBrushes = @{
+    Cpu      = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(118, 185, 0))
+    CpuFill  = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(44, 118, 185, 0))
+    Ram      = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(56, 189, 248))
+    RamFill  = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(44, 56, 189, 248))
+    Gpu      = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(167, 139, 250))
+    GpuFill  = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(44, 167, 139, 250))
+    Temp     = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(245, 158, 11))
+    TempFill = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(44, 245, 158, 11))
+    Disk     = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(20, 184, 166))
+    DiskFill = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(44, 20, 184, 166))
+    Warn     = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(245, 158, 11))
+    WarnFill = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(48, 245, 158, 11))
+    Alert    = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(239, 68, 68))
+    AlertFill = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(52, 239, 68, 68))
+}
+
+function Set-PieChart($arcPath, $fillPath, $textBlock, $pctValue, [string]$labelText, $baseBrush, $baseFill, [int]$warnAt = 78, [int]$alertAt = 90) {
+    $textBlock.Text = $labelText
+    if ($null -eq $pctValue -or $pctValue -le 0) {
+        $arcPath.Data = $null
+        if ($fillPath) { $fillPath.Data = $null }
+        return
+    }
+    $p = [math]::Max(1.0, [math]::Min(99.9, [double]$pctValue))
+    $cx = 25.0; $cy = 25.0; $r = 21.0
+    $angleRad = ($p / 100.0) * 2.0 * [math]::PI
+    $startX = $cx
+    $startY = $cy - $r
+    $endX = $cx + $r * [math]::Sin($angleRad)
+    $endY = $cy - $r * [math]::Cos($angleRad)
+    $isLarge = ($p -gt 50.0)
+
+    # Arco exterior concéntrico
+    $seg = New-Object System.Windows.Media.ArcSegment (
+        (New-Object System.Windows.Point($endX, $endY)),
+        (New-Object System.Windows.Size($r, $r)),
+        0,
+        $isLarge,
+        [System.Windows.Media.SweepDirection]::Clockwise,
+        $true
+    )
+    $fig = New-Object System.Windows.Media.PathFigure
+    $fig.StartPoint = New-Object System.Windows.Point($startX, $startY)
+    $fig.IsClosed = $false
+    [void]$fig.Segments.Add($seg)
+    $geo = New-Object System.Windows.Media.PathGeometry
+    [void]$geo.Figures.Add($fig)
+    $arcPath.Data = $geo
+    $arcPath.Stroke = if ($p -ge $alertAt) { $script:PieBrushes.Alert } elseif ($p -ge $warnAt) { $script:PieBrushes.Warn } else { $baseBrush }
+
+    # Sector de torta interior translúcido
+    if ($fillPath) {
+        $rf = 18.0
+        $fStartY = $cy - $rf
+        $fEndX = $cx + $rf * [math]::Sin($angleRad)
+        $fEndY = $cy - $rf * [math]::Cos($angleRad)
+        $fFig = New-Object System.Windows.Media.PathFigure
+        $fFig.StartPoint = New-Object System.Windows.Point($cx, $cy)
+        $fFig.IsClosed = $true
+        $fFig.IsFilled = $true
+        [void]$fFig.Segments.Add((New-Object System.Windows.Media.LineSegment((New-Object System.Windows.Point($cx, $fStartY)), $false)))
+        [void]$fFig.Segments.Add((New-Object System.Windows.Media.ArcSegment(
+            (New-Object System.Windows.Point($fEndX, $fEndY)),
+            (New-Object System.Windows.Size($rf, $rf)),
+            0, $isLarge, [System.Windows.Media.SweepDirection]::Clockwise, $false
+        )))
+        $fGeo = New-Object System.Windows.Media.PathGeometry
+        [void]$fGeo.Figures.Add($fFig)
+        $fillPath.Data = $fGeo
+        $fillPath.Fill = if ($p -ge $alertAt) { $script:PieBrushes.AlertFill } elseif ($p -ge $warnAt) { $script:PieBrushes.WarnFill } else { $baseFill }
+    }
 }
 
 function Update-Widget {
-    Set-WidgetBar $wg.WCpuBar $wg.WCpuText ([OptStats]::Cpu())
-    Set-WidgetBar $wg.WRamBar $wg.WRamText ([OptStats]::Ram())
-    $wg.WMiniText.Text = "CPU $($wg.WCpuText.Text)   RAM $($wg.WRamText.Text)"
+    $cpu = if ($script:StatsOk) { [OptStats]::Cpu() } else { 0 }
+    $ram = if ($script:StatsOk) { [OptStats]::Ram() } else { 0 }
+    $gpu = $script:Tele.GpuPct
+    $temp = $script:Tele.TempC
+    $diskPct = $script:Tele.DiskPct
+
+    Set-PieChart $wg.WCpuArc $wg.WCpuFill $wg.WCpuText $cpu "$cpu%" $script:PieBrushes.Cpu $script:PieBrushes.CpuFill 78 90
+    Set-PieChart $wg.WRamArc $wg.WRamFill $wg.WRamText $ram "$ram%" $script:PieBrushes.Ram $script:PieBrushes.RamFill 80 92
+
+    if ($null -ne $gpu) {
+        Set-PieChart $wg.WGpuArc $wg.WGpuFill $wg.WGpuText $gpu "$gpu%" $script:PieBrushes.Gpu $script:PieBrushes.GpuFill 80 92
+        $wg.WGpuWrap.ToolTip = "GPU: $gpu% · Memoria: $(Format-GB $script:Tele.GpuMem)"
+    } else {
+        Set-PieChart $wg.WGpuArc $wg.WGpuFill $wg.WGpuText $null 'N/D' $script:PieBrushes.Gpu $script:PieBrushes.GpuFill
+    }
+
+    if ($null -ne $temp) {
+        Set-PieChart $wg.WTempArc $wg.WTempFill $wg.WTempText $temp "${temp}°C" $script:PieBrushes.Temp $script:PieBrushes.TempFill 72 84
+        $wg.WTempWrap.ToolTip = "Temperatura: ${temp}°C ($($script:Tele.TempSource))"
+    } else {
+        Set-PieChart $wg.WTempArc $wg.WTempFill $wg.WTempText $null 'N/D' $script:PieBrushes.Temp $script:PieBrushes.TempFill
+        $wg.WTempWrap.ToolTip = 'Temperatura: sensor no expuesto por el hardware'
+    }
+
+    if ($script:Tele.DiskTotal -gt 0) {
+        Set-PieChart $wg.WDiskArc $wg.WDiskFill $wg.WDiskText $diskPct "$diskPct%" $script:PieBrushes.Disk $script:PieBrushes.DiskFill 80 90
+        $wg.WDiskWrap.ToolTip = "Discos:`n$($script:Tele.DisksSummary)"
+    } else {
+        Set-PieChart $wg.WDiskArc $wg.WDiskFill $wg.WDiskText $null '--%' $script:PieBrushes.Disk $script:PieBrushes.DiskFill
+    }
+
+    $wg.WMiniText.Text = "CPU $cpu% · RAM $ram%"
+
     $net = Get-NetBytes
     if ($script:NetPrev) {
-        $sec = ($net.Time - $script:NetPrev.Time).TotalSeconds
-        # El contador vuelve a cero si el adaptador se reconecta: nunca mostrar negativos
+        $sec = [math]::Max(0.1, ($net.Time - $script:NetPrev.Time).TotalSeconds)
         $down = [math]::Max(0, $net.Rx - $script:NetPrev.Rx) / $sec
         $up = [math]::Max(0, $net.Tx - $script:NetPrev.Tx) / $sec
-        $wg.WNetText.Text = "↓ $(Format-Rate $down)  ↑ $(Format-Rate $up)"
+        $wg.WNetText.Text = "↓ $(Format-Rate $down)"
+        $wg.WNetText.ToolTip = "Descarga: $(Format-Rate $down) · Subida: $(Format-Rate $up)"
     }
     $script:NetPrev = $net
     if ($script:PurgeMsgUntil -and (Get-Date) -gt $script:PurgeMsgUntil) {
@@ -2056,7 +2378,7 @@ function Switch-WidgetSize {
     $wg.WMiniText.Visibility = if ($min) { 'Visible' } else { 'Collapsed' }
     $wg.WMin.Content = [string][char]$(if ($min) { 0xE922 } else { 0xE921 })
     $wg.WMin.ToolTip = if ($min) { 'Restaurar' } else { 'Minimizar' }
-    $script:Widget.Height = if ($min) { 30 } else { 112 }
+    $script:Widget.Width = if ($min) { 196 } else { 112 }
 }
 
 function Set-Widget([bool]$on) {
@@ -2076,17 +2398,16 @@ function Set-Widget([bool]$on) {
     }
 }
 
-# Sobre la bandeja por defecto; la posición guardada se descarta si quedó fuera de la pantalla (monitor desconectado)
+# Borde derecho centrado verticalmente por defecto; descarta posición si quedó fuera de pantalla
 $wa = [System.Windows.SystemParameters]::WorkArea
 $script:Widget.Left = $wa.Right - $script:Widget.Width - 12
-$script:Widget.Top = $wa.Bottom - $script:Widget.Height - 12
+$script:Widget.Top = [math]::Max($wa.Top + 12, $wa.Top + ($wa.Height - 470) / 2)
 $vs = New-Object System.Windows.Rect ([System.Windows.SystemParameters]::VirtualScreenLeft), ([System.Windows.SystemParameters]::VirtualScreenTop), ([System.Windows.SystemParameters]::VirtualScreenWidth), ([System.Windows.SystemParameters]::VirtualScreenHeight)
 if ($null -ne $script:Settings.WidgetX -and $vs.Contains([double]$script:Settings.WidgetX, [double]$script:Settings.WidgetY)) {
     $script:Widget.Left = $script:Settings.WidgetX
     $script:Widget.Top = $script:Settings.WidgetY
 }
 
-$script:WidgetAccent = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(118, 185, 0))
 $script:Widget.Add_SourceInitialized({
     [OptStats]::MakeOverlay((New-Object System.Windows.Interop.WindowInteropHelper $script:Widget).Handle)
 })
@@ -2102,21 +2423,54 @@ $wg.WOpen.Add_Click({
 })
 $wg.WMin.Add_Click({ Switch-WidgetSize })
 $wg.WClose.Add_Click({ Set-Widget $false })
+
+# Liberar RAM desde el widget SIN bloquear la interfaz (en runspace independiente)
 $wg.WPurge.Add_Click({
     $wg.WPurge.IsEnabled = $false
     $wg.WPurgeText.Text = 'Liberando'
-    # Deja que el pulsador se vea hundido antes de la tarea, que bloquea la interfaz un momento
-    $script:Widget.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
-    $freed = $null
-    try { $freed = Clear-StandbyMemory } catch { Log "Error: $($_.Exception.Message)" }
-    $wg.WPurgeText.Text = if ($null -ne $freed) { "+$(Format-GB $freed)" } else { 'Error' }
-    $script:PurgeMsgUntil = (Get-Date).AddSeconds(4)
-    $wg.WPurge.IsEnabled = $true
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+        $code = @"
+using System;
+using System.Runtime.InteropServices;
+public static class WgMem {
+    [StructLayout(LayoutKind.Sequential)] struct MS { public uint L, Load; public ulong TP, AP, TPg, APg, TV, AV, AE; }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MS m);
+    [DllImport("ntdll.dll")] static extern uint RtlAdjustPrivilege(int p, [MarshalAs(UnmanagedType.U1)] bool e, [MarshalAs(UnmanagedType.U1)] bool c, [MarshalAs(UnmanagedType.U1)] out bool pr);
+    [DllImport("ntdll.dll")] static extern uint NtSetSystemInformation(int c, ref int i, int l);
+    public static double Avail() { MS m = new MS(); m.L = (uint)Marshal.SizeOf(m); return GlobalMemoryStatusEx(ref m) ? (double)m.AP : 0; }
+    public static uint Purge() { bool pr; RtlAdjustPrivilege(13, true, false, out pr); int cmd = 4; return NtSetSystemInformation(80, ref cmd, 4); }
+}
+"@
+        Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue
+        $b = [WgMem]::Avail(); $r = [WgMem]::Purge(); Start-Sleep -Milliseconds 120; $a = [WgMem]::Avail()
+        if ($r -eq 0) { [math]::Max(0.0, $a - $b) } else { $null }
+    })
+    $script:WgPurgePS = $ps
+    $script:WgPurgeRS = $rs
+    $script:WgPurgeAsync = $ps.BeginInvoke()
 })
 
 $script:WidgetTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:WidgetTimer.Interval = [TimeSpan]::FromSeconds(1)
-$script:WidgetTimer.Add_Tick({ try { Update-Widget } catch {} })
+$script:WidgetTimer.Add_Tick({
+    try { Update-Widget } catch {}
+    if ($script:WgPurgeAsync -and $script:WgPurgeAsync.IsCompleted) {
+        try {
+            $res = $script:WgPurgePS.EndInvoke($script:WgPurgeAsync)
+            $freed = if ($res -and $res.Count -gt 0) { $res[0] } else { $null }
+            $wg.WPurgeText.Text = if ($null -ne $freed) { "+$(Format-GB $freed)" } else { 'Error' }
+            if ($null -ne $freed) { Log ('Memoria en espera liberada: {0:N0} MB pasaron a memoria libre.' -f ($freed / 1MB)) }
+        } catch { $wg.WPurgeText.Text = 'Error' }
+        try { $script:WgPurgePS.Dispose(); $script:WgPurgeRS.Close(); $script:WgPurgeRS.Dispose() } catch {}
+        $script:WgPurgePS = $null; $script:WgPurgeRS = $null; $script:WgPurgeAsync = $null
+        $script:PurgeMsgUntil = (Get-Date).AddSeconds(4)
+        $wg.WPurge.IsEnabled = $true
+    }
+})
 
 # --- Arranque de la aplicación -----------------------------------------------------------
 $script:App = New-Object System.Windows.Application
@@ -2127,6 +2481,7 @@ $script:App.Add_DispatcherUnhandledException({
     $e.Handled = $true
 })
 
+Start-TelemetryWorker
 $script:Timer.Start()
 $script:FastTimer.Start()
 Set-Widget ([bool]$script:Settings.Widget)
