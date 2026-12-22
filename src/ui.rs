@@ -65,8 +65,8 @@ const PIE_ALERT: Color32 = Color32::from_rgb(239, 68, 68);
 const PIE_TRACK: Color32 = rgba(255, 255, 255, 36);
 const PIE_INNER_BG: Color32 = rgba(0, 0, 0, 56);
 
-const WIDGET_BG: Color32 = rgba(14, 19, 28, 178);
-const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 48);
+const WIDGET_BG: Color32 = Color32::from_rgb(16, 22, 32);
+const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 38);
 
 enum BgMsg {
     Log(String),
@@ -710,7 +710,7 @@ impl OptimizerApp {
             .with_title("Widget Optimizador PC")
             .with_inner_size(w_size)
             .with_decorations(false)
-            .with_transparent(true)
+            .with_transparent(false)
             .with_always_on_top()
             .with_resizable(false)
             .with_taskbar(false);
@@ -721,7 +721,6 @@ impl OptimizerApp {
 
         let vp_id = ViewportId::from_hash_of("optimizador_widget");
         let need_resize = self.widget_resize_pending;
-        let mut region_needs_refresh = false;
         let mut apply_overlay_after = false;
         ctx.show_viewport_immediate(vp_id, builder, |wctx, _class| {
             if wctx.input(|i| i.viewport().close_requested()) {
@@ -731,14 +730,13 @@ impl OptimizerApp {
             if need_resize {
                 wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
                 self.widget_resize_pending = false;
-                region_needs_refresh = true;
             }
 
-            // Fully transparent root panel so rounded corners never show black squares
+            // Clean borderless panel matching DWM rounded corners (no black triangles, no ghost titlebar)
             let panel_frame = egui::Frame::none()
                 .fill(WIDGET_BG)
                 .stroke(Stroke::new(1.0_f32, WIDGET_BORDER))
-                .rounding(Rounding::same(16.0))
+                .rounding(Rounding::ZERO)
                 .inner_margin(egui::Margin::symmetric(8.0, 8.0));
 
             egui::CentralPanel::default()
@@ -924,8 +922,6 @@ impl OptimizerApp {
         });
         if apply_overlay_after {
             win32::make_widget_overlay_by_title("Widget Optimizador PC");
-        } else if region_needs_refresh {
-            win32::update_widget_round_region_by_title("Widget Optimizador PC");
         }
     }
 

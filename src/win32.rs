@@ -16,8 +16,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SW_SHOWNORMAL, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    FindWindowW, GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SW_SHOWNORMAL, WS_EX_TOOLWINDOW,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 
@@ -104,30 +103,8 @@ pub fn enable_glass_by_title(title: &str) {
     }
 }
 
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateRoundRectRgn(
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        width_ellipse: i32,
-        height_ellipse: i32,
-    ) -> *mut std::ffi::c_void;
-}
-
 #[link(name = "user32")]
 extern "system" {
-    fn SetWindowRgn(
-        hwnd: windows::Win32::Foundation::HWND,
-        hrgn: *mut std::ffi::c_void,
-        redraw: i32,
-    ) -> i32;
-    fn GetClientRect(
-        hwnd: windows::Win32::Foundation::HWND,
-        rect: *mut windows::Win32::Foundation::RECT,
-    ) -> i32;
-    fn GetDpiForWindow(hwnd: windows::Win32::Foundation::HWND) -> u32;
     fn ShowWindow(hwnd: windows::Win32::Foundation::HWND, cmd: i32) -> i32;
 }
 
@@ -142,21 +119,22 @@ pub fn hide_window_by_title(title: &str) {
     }
 }
 
-/// Applies non-reentrant overlay styles (no GWL_STYLE mutation / no SWP_FRAMECHANGED!)
-/// so Windows never deadlocks or draws a fallback ghost titlebar over the widget.
+/// Applies only clean, conflict-free attributes to the widget (NO SetWindowRgn,
+/// NO ACCENT_ENABLE_BLURBEHIND, NO WS_EX_NOACTIVATE) so Windows never falls back
+/// to the legacy white caption bar.
 pub fn make_widget_overlay_by_title(title: &str) {
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
             if !hwnd.0.is_null() {
-                // Out of Alt+Tab and never steal focus from games
-                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
-                let target_ex = ex | (WS_EX_TOOLWINDOW.0 as i32) | (WS_EX_NOACTIVATE.0 as i32);
-                if target_ex != ex {
-                    SetWindowLongW(hwnd, GWL_EXSTYLE, target_ex);
-                }
-
-                // Rounded corners on Win11
+                // Dark mode + rounded corners on Win11
+                let dark: i32 = 1;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark as *const _ as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
                 let corner: i32 = 2; // DWMWCP_ROUND
                 let _ = DwmSetWindowAttribute(
                     hwnd,
@@ -164,50 +142,12 @@ pub fn make_widget_overlay_by_title(title: &str) {
                     &corner as *const _ as *const _,
                     std::mem::size_of::<i32>() as u32,
                 );
-
-                // Frosted glass blur inside the rounded region
-                let mut accent = AccentPolicy {
-                    accent_state: 3,
-                    accent_flags: 0,
-                    gradient_color: 0,
-                    animation_id: 0,
-                };
-                let mut data = WindowCompositionAttribData {
-                    attribute: 19,
-                    data: &mut accent as *mut _ as *mut _,
-                    size_of_data: std::mem::size_of::<AccentPolicy>(),
-                };
-                let _ = call_set_window_composition_attribute(hwnd, &mut data);
-                apply_round_region(hwnd, 16.0);
-            }
-        }
-    }
-}
-
-pub fn update_widget_round_region_by_title(title: &str) {
-    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
-            if !hwnd.0.is_null() {
-                apply_round_region(hwnd, 16.0);
-            }
-        }
-    }
-}
-
-unsafe fn apply_round_region(hwnd: windows::Win32::Foundation::HWND, radius_logical: f32) {
-    let mut client = windows::Win32::Foundation::RECT::default();
-    if GetClientRect(hwnd, &mut client) != 0 {
-        let cw = client.right - client.left;
-        let ch = client.bottom - client.top;
-        if cw > 0 && ch > 0 {
-            let dpi = GetDpiForWindow(hwnd);
-            let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-            let ellipse = (radius_logical * 2.0 * scale).round() as i32;
-            let rgn = CreateRoundRectRgn(0, 0, cw + 1, ch + 1, ellipse, ellipse);
-            if !rgn.is_null() {
-                // System owns `rgn` after SetWindowRgn succeeds
-                let _ = SetWindowRgn(hwnd, rgn, 1);
+                // Keep widget out of Alt+Tab only
+                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                let target_ex = ex | (WS_EX_TOOLWINDOW.0 as i32);
+                if target_ex != ex {
+                    SetWindowLongW(hwnd, GWL_EXSTYLE, target_ex);
+                }
             }
         }
     }
