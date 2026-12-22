@@ -404,7 +404,10 @@ impl OptimizerApp {
         self.exiting = true;
         self.disable_turbo();
         self.telemetry.stop();
+        self.tray = None;
+        self.save_settings();
         ctx.send_viewport_cmd(ViewportCommand::Close);
+        std::process::exit(0);
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
@@ -1573,13 +1576,17 @@ impl eframe::App for OptimizerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background(ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.exiting && self.settings.close_to_tray {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            self.hidden_to_tray = true;
-            if !self.settings.tray_hint_shown {
-                self.settings.tray_hint_shown = true;
-                self.save_settings();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
+            if self.settings.close_to_tray {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                self.hidden_to_tray = true;
+                if !self.settings.tray_hint_shown {
+                    self.settings.tray_hint_shown = true;
+                    self.save_settings();
+                }
+            } else {
+                self.exit_app(ctx);
             }
         }
 
