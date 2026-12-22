@@ -128,80 +128,44 @@ extern "system" {
         rect: *mut windows::Win32::Foundation::RECT,
     ) -> i32;
     fn GetDpiForWindow(hwnd: windows::Win32::Foundation::HWND) -> u32;
-    fn SetWindowPos(
-        hwnd: windows::Win32::Foundation::HWND,
-        hwnd_insert_after: isize,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    ) -> i32;
+    fn ShowWindow(hwnd: windows::Win32::Foundation::HWND, cmd: i32) -> i32;
 }
 
-const GWL_STYLE_IDX: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX =
-    windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX(-16);
-const WS_POPUP: i32 = 0x8000_0000u32 as i32;
-const WS_VISIBLE: i32 = 0x1000_0000;
-const WS_CAPTION: i32 = 0x00C0_0000;
-const WS_THICKFRAME: i32 = 0x0004_0000;
-const WS_SYSMENU: i32 = 0x0008_0000;
-const WS_MINIMIZEBOX: i32 = 0x0002_0000;
-const WS_MAXIMIZEBOX: i32 = 0x0001_0000;
-const WS_BORDER: i32 = 0x0080_0000;
-const WS_DLGFRAME: i32 = 0x0040_0000;
-const HWND_TOPMOST: isize = -1;
-const SWP_NOSIZE: u32 = 0x0001;
-const SWP_NOMOVE: u32 = 0x0002;
-const SWP_NOACTIVATE: u32 = 0x0010;
-const SWP_FRAMECHANGED: u32 = 0x0020;
+pub fn hide_window_by_title(title: &str) {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, 0); // SW_HIDE
+            }
+        }
+    }
+}
 
+/// Applies non-reentrant overlay styles (no GWL_STYLE mutation / no SWP_FRAMECHANGED!)
+/// so Windows never deadlocks or draws a fallback ghost titlebar over the widget.
 pub fn make_widget_overlay_by_title(title: &str) {
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
             if !hwnd.0.is_null() {
-                // Force pure borderless WS_POPUP (eliminates ghost white "Widget Opt... [X]" titlebar!)
-                let style = GetWindowLongW(hwnd, GWL_STYLE_IDX);
-                let strip = WS_CAPTION
-                    | WS_THICKFRAME
-                    | WS_SYSMENU
-                    | WS_MINIMIZEBOX
-                    | WS_MAXIMIZEBOX
-                    | WS_BORDER
-                    | WS_DLGFRAME;
-                let new_style = (style & !strip) | WS_POPUP | WS_VISIBLE;
-                SetWindowLongW(hwnd, GWL_STYLE_IDX, new_style);
-
                 // Out of Alt+Tab and never steal focus from games
                 let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
-                SetWindowLongW(
-                    hwnd,
-                    GWL_EXSTYLE,
-                    ex | (WS_EX_TOOLWINDOW.0 as i32) | (WS_EX_NOACTIVATE.0 as i32),
-                );
+                let target_ex = ex | (WS_EX_TOOLWINDOW.0 as i32) | (WS_EX_NOACTIVATE.0 as i32);
+                if target_ex != ex {
+                    SetWindowLongW(hwnd, GWL_EXSTYLE, target_ex);
+                }
 
-                // Apply style change immediately and keep topmost
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-
-                // Disable DWM non-client frame rendering completely (DWMWA_NCRENDERING_POLICY = 2, DWMNCRP_DISABLED = 1)
-                let nc_disabled: i32 = 1;
+                // Rounded corners on Win11
+                let corner: i32 = 2; // DWMWCP_ROUND
                 let _ = DwmSetWindowAttribute(
                     hwnd,
-                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(2),
-                    &nc_disabled as *const _ as *const _,
+                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(33),
+                    &corner as *const _ as *const _,
                     std::mem::size_of::<i32>() as u32,
                 );
 
-                // Frosted glass blur inside the exact rounded popup region
+                // Frosted glass blur inside the rounded region
                 let mut accent = AccentPolicy {
                     accent_state: 3,
                     accent_flags: 0,

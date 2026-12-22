@@ -98,9 +98,11 @@ impl AppTray {
                 let _ = tx.send(act);
                 ctx.request_repaint();
                 if is_exit {
-                    // Failsafe: if the hidden window doesn't process the repaint immediately, exit anyway.
+                    // Hide both windows immediately and terminate cleanly even if hidden to tray.
+                    crate::win32::hide_window_by_title("Widget Optimizador PC");
+                    crate::win32::hide_window_by_title("Optimizador PC");
                     std::thread::spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        std::thread::sleep(std::time::Duration::from_millis(150));
                         std::process::exit(0);
                     });
                 }

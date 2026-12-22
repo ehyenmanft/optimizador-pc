@@ -116,7 +116,6 @@ pub struct OptimizerApp {
     hidden_to_tray: bool,
     glass_applied: bool,
     widget_overlay_applied: bool,
-    widget_region_frames: u8,
 }
 
 impl OptimizerApp {
@@ -180,7 +179,6 @@ impl OptimizerApp {
             hidden_to_tray: start_minimized,
             glass_applied: false,
             widget_overlay_applied: false,
-            widget_region_frames: 0,
         };
 
         app.log(format!("Optimizador PC {APP_VERSION} iniciado."));
@@ -410,6 +408,8 @@ impl OptimizerApp {
 
     fn exit_app(&mut self, ctx: &egui::Context) {
         self.exiting = true;
+        win32::hide_window_by_title("Widget Optimizador PC");
+        win32::hide_window_by_title("Optimizador PC");
         self.disable_turbo();
         self.telemetry.stop();
         self.tray = None;
@@ -722,6 +722,7 @@ impl OptimizerApp {
         let vp_id = ViewportId::from_hash_of("optimizador_widget");
         let need_resize = self.widget_resize_pending;
         let mut region_needs_refresh = false;
+        let mut apply_overlay_after = false;
         ctx.show_viewport_immediate(vp_id, builder, |wctx, _class| {
             if wctx.input(|i| i.viewport().close_requested()) {
                 self.exit_app(ctx);
@@ -744,12 +745,8 @@ impl OptimizerApp {
                 .frame(panel_frame)
                 .show(wctx, |ui| {
                     if !self.widget_overlay_applied {
-                        win32::make_widget_overlay_by_title("Widget Optimizador PC");
                         self.widget_overlay_applied = true;
-                        self.widget_region_frames = 4;
-                    } else if self.widget_region_frames > 0 {
-                        self.widget_region_frames -= 1;
-                        win32::update_widget_round_region_by_title("Widget Optimizador PC");
+                        apply_overlay_after = true;
                     }
                     // Top bar with crisp vector buttons
                     ui.horizontal(|ui| {
@@ -816,11 +813,13 @@ impl OptimizerApp {
                         });
                     });
 
-                    // Allow dragging by empty widget background
-                    if ui.rect_contains_pointer(ui.max_rect())
-                        && wctx.input(|i| i.pointer.primary_down() && i.pointer.is_moving())
-                        && !ui.ctx().is_using_pointer()
-                    {
+                    // Drag widget smoothly using drag_started (never spams StartDrag every frame!)
+                    let drag_resp = ui.interact(
+                        ui.max_rect(),
+                        egui::Id::new("widget_bg_drag"),
+                        Sense::drag(),
+                    );
+                    if drag_resp.drag_started() {
                         wctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
 
@@ -923,8 +922,9 @@ impl OptimizerApp {
                 }
             }
         });
-        if region_needs_refresh {
-            self.widget_region_frames = 4;
+        if apply_overlay_after {
+            win32::make_widget_overlay_by_title("Widget Optimizador PC");
+        } else if region_needs_refresh {
             win32::update_widget_round_region_by_title("Widget Optimizador PC");
         }
     }
