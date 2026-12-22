@@ -30,13 +30,13 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(r, g, b, a)
 }
 
-// Glass dark palette (properly premultiplied RGBA so egui renders real translucency!)
-const BG_DARK: Color32 = Color32::from_rgb(10, 13, 18);
-const BG_SIDEBAR: Color32 = Color32::from_rgb(13, 17, 25);
-const BG_LOG: Color32 = Color32::from_rgb(11, 15, 22);
-const CARD_BG: Color32 = rgba(20, 26, 36, 210);
-const CARD_BORDER: Color32 = rgba(255, 255, 255, 32);
-const DIVIDER: Color32 = rgba(255, 255, 255, 20);
+// True frosted glass dark palette (translucent so Win32 blur-behind wallpaper shows softly through!)
+const BG_DARK: Color32 = rgba(10, 14, 20, 168);
+const BG_SIDEBAR: Color32 = rgba(12, 17, 26, 188);
+const BG_LOG: Color32 = rgba(9, 13, 19, 182);
+const CARD_BG: Color32 = rgba(22, 29, 42, 148);
+const CARD_BORDER: Color32 = rgba(255, 255, 255, 36);
+const DIVIDER: Color32 = rgba(255, 255, 255, 24);
 const GLASS_BTN_BG: Color32 = rgba(255, 255, 255, 22);
 const GLASS_BTN_HOVER: Color32 = rgba(255, 255, 255, 38);
 const GLASS_BTN_BORDER: Color32 = rgba(255, 255, 255, 42);
@@ -65,8 +65,8 @@ const PIE_ALERT: Color32 = Color32::from_rgb(239, 68, 68);
 const PIE_TRACK: Color32 = rgba(255, 255, 255, 36);
 const PIE_INNER_BG: Color32 = rgba(0, 0, 0, 56);
 
-const WIDGET_BG: Color32 = rgba(16, 21, 30, 232);
-const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 48);
+const WIDGET_BG: Color32 = rgba(14, 19, 28, 210);
+const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 52);
 
 enum BgMsg {
     Log(String),
@@ -113,6 +113,8 @@ pub struct OptimizerApp {
     widget_purge_until: Option<Instant>,
     exiting: bool,
     hidden_to_tray: bool,
+    glass_applied: bool,
+    widget_overlay_applied: bool,
 }
 
 impl OptimizerApp {
@@ -173,6 +175,8 @@ impl OptimizerApp {
             widget_purge_until: None,
             exiting: false,
             hidden_to_tray: start_minimized,
+            glass_applied: false,
+            widget_overlay_applied: false,
         };
 
         app.log(format!("Optimizador PC {APP_VERSION} iniciado."));
@@ -721,6 +725,10 @@ impl OptimizerApp {
             egui::CentralPanel::default()
                 .frame(panel_frame)
                 .show(wctx, |ui| {
+                    if !self.widget_overlay_applied {
+                        win32::make_widget_overlay_by_title("Widget Optimizador PC");
+                        self.widget_overlay_applied = true;
+                    }
                     // Top bar with crisp vector buttons
                     ui.horizontal(|ui| {
                         if self.widget_minimized {
@@ -1574,6 +1582,10 @@ impl eframe::App for OptimizerApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.glass_applied && !self.hidden_to_tray {
+            win32::enable_glass_by_title("Optimizador PC");
+            self.glass_applied = true;
+        }
         self.poll_background(ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {

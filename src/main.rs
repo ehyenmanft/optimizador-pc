@@ -38,6 +38,7 @@ fn main() -> eframe::Result<()> {
         .with_title("Optimizador PC")
         .with_inner_size(Vec2::new(1100.0, 720.0))
         .with_min_inner_size(Vec2::new(920.0, 600.0))
+        .with_transparent(true)
         .with_icon(icon)
         .with_visible(!start_minimized);
 

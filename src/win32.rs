@@ -15,7 +15,129 @@ use windows::Win32::System::Threading::{
     HIGH_PRIORITY_CLASS, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SW_SHOWNORMAL, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: i32,
+    accent_flags: i32,
+    gradient_color: u32,
+    animation_id: i32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attribute: i32,
+    data: *mut std::ffi::c_void,
+    size_of_data: usize,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
+    fn GetProcAddress(module: *mut std::ffi::c_void, proc_name: *const u8) -> *mut std::ffi::c_void;
+}
+
+type SetWindowCompositionAttributeFn = unsafe extern "system" fn(
+    hwnd: windows::Win32::Foundation::HWND,
+    data: *mut WindowCompositionAttribData,
+) -> i32;
+
+unsafe fn call_set_window_composition_attribute(
+    hwnd: windows::Win32::Foundation::HWND,
+    data: *mut WindowCompositionAttribData,
+) -> i32 {
+    let dll: Vec<u16> = "user32.dll".encode_utf16().chain(std::iter::once(0)).collect();
+    let hmod = GetModuleHandleW(dll.as_ptr());
+    if hmod.is_null() {
+        return 0;
+    }
+    let sym = b"SetWindowCompositionAttribute\0";
+    let proc_addr = GetProcAddress(hmod, sym.as_ptr());
+    if proc_addr.is_null() {
+        return 0;
+    }
+    let func: SetWindowCompositionAttributeFn = std::mem::transmute(proc_addr);
+    func(hwnd, data)
+}
+
+pub fn enable_glass_by_title(title: &str) {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
+            if !hwnd.0.is_null() {
+                // Dark native titlebar (Win10/11)
+                let dark: i32 = 1;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark as *const _ as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                // Rounded corners on Win11 (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
+                let corner: i32 = 2;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(33),
+                    &corner as *const _ as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                // True frosted blur-behind glass (WCA_ACCENT_POLICY = 19, ACCENT_ENABLE_BLURBEHIND = 3)
+                let mut accent = AccentPolicy {
+                    accent_state: 3,
+                    accent_flags: 0,
+                    gradient_color: 0,
+                    animation_id: 0,
+                };
+                let mut data = WindowCompositionAttribData {
+                    attribute: 19,
+                    data: &mut accent as *mut _ as *mut _,
+                    size_of_data: std::mem::size_of::<AccentPolicy>(),
+                };
+                let _ = call_set_window_composition_attribute(hwnd, &mut data);
+            }
+        }
+    }
+}
+
+pub fn make_widget_overlay_by_title(title: &str) {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
+            if !hwnd.0.is_null() {
+                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+                SetWindowLongW(
+                    hwnd,
+                    GWL_EXSTYLE,
+                    ex | (WS_EX_TOOLWINDOW.0 as i32) | (WS_EX_NOACTIVATE.0 as i32),
+                );
+                let corner: i32 = 2;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(33),
+                    &corner as *const _ as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let mut accent = AccentPolicy {
+                    accent_state: 3,
+                    accent_flags: 0,
+                    gradient_color: 0,
+                    animation_id: 0,
+                };
+                let mut data = WindowCompositionAttribData {
+                    attribute: 19,
+                    data: &mut accent as *mut _ as *mut _,
+                    size_of_data: std::mem::size_of::<AccentPolicy>(),
+                };
+                let _ = call_set_window_composition_attribute(hwnd, &mut data);
+            }
+        }
+    }
+}
 
 #[link(name = "ntdll")]
 extern "system" {
