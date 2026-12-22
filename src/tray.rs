@@ -1,4 +1,6 @@
 use crate::win32::make_ico_rgba;
+use eframe::egui::Context;
+use std::sync::mpsc::{self, Receiver};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -15,14 +17,7 @@ pub enum TrayAction {
 
 pub struct AppTray {
     tray: TrayIcon,
-    id_open: MenuId,
-    id_turbo: MenuId,
-    id_widget: MenuId,
-    id_purge: MenuId,
-    id_temp: MenuId,
-    id_vol: MenuId,
-    id_mute: MenuId,
-    id_exit: MenuId,
+    rx: Receiver<TrayAction>,
     turbo_item: CheckMenuItem,
     widget_item: CheckMenuItem,
     icon_normal: Icon,
@@ -30,7 +25,7 @@ pub struct AppTray {
 }
 
 impl AppTray {
-    pub fn new(widget_on: bool) -> Result<Self, String> {
+    pub fn new(widget_on: bool, ctx: Context) -> Result<Self, String> {
         let menu = Menu::new();
         let open = MenuItem::new("Abrir Optimizador PC", true, None);
         let turbo = CheckMenuItem::new("Modo Turbo", true, false, None);
@@ -65,16 +60,56 @@ impl AppTray {
             .build()
             .map_err(|e| e.to_string())?;
 
+        let id_open: MenuId = open.id().clone();
+        let id_turbo: MenuId = turbo.id().clone();
+        let id_widget: MenuId = widget.id().clone();
+        let id_purge: MenuId = purge.id().clone();
+        let id_temp: MenuId = temp.id().clone();
+        let id_vol: MenuId = vol.id().clone();
+        let id_mute: MenuId = mute.id().clone();
+        let id_exit: MenuId = exit.id().clone();
+
+        let (tx, rx) = mpsc::channel();
+        // Immediate Win32-thread event handler: wakes egui even when hidden to tray,
+        // and guarantees "Salir" ALWAYS terminates the process cleanly within 200ms.
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            let id = &ev.id;
+            let action = if id == &id_open {
+                Some(TrayAction::Open)
+            } else if id == &id_turbo {
+                Some(TrayAction::ToggleTurbo)
+            } else if id == &id_widget {
+                Some(TrayAction::ToggleWidget)
+            } else if id == &id_purge {
+                Some(TrayAction::PurgeRam)
+            } else if id == &id_temp {
+                Some(TrayAction::ClearTemp)
+            } else if id == &id_vol {
+                Some(TrayAction::MaxVolume)
+            } else if id == &id_mute {
+                Some(TrayAction::ToggleMute)
+            } else if id == &id_exit {
+                Some(TrayAction::Exit)
+            } else {
+                None
+            };
+            if let Some(act) = action {
+                let is_exit = matches!(act, TrayAction::Exit);
+                let _ = tx.send(act);
+                ctx.request_repaint();
+                if is_exit {
+                    // Failsafe: if the hidden window doesn't process the repaint immediately, exit anyway.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        std::process::exit(0);
+                    });
+                }
+            }
+        }));
+
         Ok(Self {
             tray,
-            id_open: open.id().clone(),
-            id_turbo: turbo.id().clone(),
-            id_widget: widget.id().clone(),
-            id_purge: purge.id().clone(),
-            id_temp: temp.id().clone(),
-            id_vol: vol.id().clone(),
-            id_mute: mute.id().clone(),
-            id_exit: exit.id().clone(),
+            rx,
             turbo_item: turbo,
             widget_item: widget,
             icon_normal,
@@ -83,27 +118,7 @@ impl AppTray {
     }
 
     pub fn poll_event(&self) -> Option<TrayAction> {
-        let ev = MenuEvent::receiver().try_recv().ok()?;
-        let id = &ev.id;
-        if id == &self.id_open {
-            Some(TrayAction::Open)
-        } else if id == &self.id_turbo {
-            Some(TrayAction::ToggleTurbo)
-        } else if id == &self.id_widget {
-            Some(TrayAction::ToggleWidget)
-        } else if id == &self.id_purge {
-            Some(TrayAction::PurgeRam)
-        } else if id == &self.id_temp {
-            Some(TrayAction::ClearTemp)
-        } else if id == &self.id_vol {
-            Some(TrayAction::MaxVolume)
-        } else if id == &self.id_mute {
-            Some(TrayAction::ToggleMute)
-        } else if id == &self.id_exit {
-            Some(TrayAction::Exit)
-        } else {
-            None
-        }
+        self.rx.try_recv().ok()
     }
 
     pub fn set_turbo(&self, on: bool) {

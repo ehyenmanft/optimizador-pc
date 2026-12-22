@@ -129,7 +129,7 @@ impl OptimizerApp {
 
         let settings = config::load_settings();
         let backup = config::load_backup();
-        let tray = AppTray::new(settings.widget).ok();
+        let tray = AppTray::new(settings.widget, cc.egui_ctx.clone()).ok();
         let telemetry = TelemetryWorker::start();
         let (bg_tx, bg_rx) = mpsc::channel();
 
@@ -718,6 +718,10 @@ impl OptimizerApp {
         let vp_id = ViewportId::from_hash_of("optimizador_widget");
         let need_resize = self.widget_resize_pending;
         ctx.show_viewport_immediate(vp_id, builder, |wctx, _class| {
+            if wctx.input(|i| i.viewport().close_requested()) {
+                self.exit_app(ctx);
+                return;
+            }
             if need_resize {
                 wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
                 self.widget_resize_pending = false;
