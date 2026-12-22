@@ -652,36 +652,38 @@ impl OptimizerApp {
         p.circle_stroke(center, radius, Stroke::new(5.5_f32, PIE_TRACK));
 
         if let Some(raw) = pct {
-            let v = raw.clamp(1.0, 100.0);
-            let color = if v >= alert_at {
-                PIE_ALERT
-            } else if v >= warn_at {
-                PIE_WARN
-            } else {
-                base_color
-            };
-            let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 52);
-            let sweep = (v / 100.0) * TAU;
-            let steps = ((sweep / TAU) * 56.0).ceil().max(4.0) as usize;
-            let start = -std::f32::consts::FRAC_PI_2;
-            let mut arc_pts = Vec::with_capacity(steps + 1);
-            let mut mesh = egui::Mesh::default();
-            let c_idx = mesh.vertices.len() as u32;
-            mesh.colored_vertex(center, fill);
-            for i in 0..=steps {
-                let a = start + sweep * (i as f32 / steps as f32);
-                let ax = center.x + radius * a.cos();
-                let ay = center.y + radius * a.sin();
-                arc_pts.push(Pos2::new(ax, ay));
-                let fx = center.x + (radius - 3.0) * a.cos();
-                let fy = center.y + (radius - 3.0) * a.sin();
-                mesh.colored_vertex(Pos2::new(fx, fy), fill);
-                if i > 0 {
-                    mesh.add_triangle(c_idx, c_idx + i as u32, c_idx + i as u32 + 1);
+            if raw >= 1.0 {
+                let v = raw.clamp(1.0, 100.0);
+                let color = if v >= alert_at {
+                    PIE_ALERT
+                } else if v >= warn_at {
+                    PIE_WARN
+                } else {
+                    base_color
+                };
+                let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 52);
+                let sweep = (v / 100.0) * TAU;
+                let steps = ((sweep / TAU) * 56.0).ceil().max(4.0) as usize;
+                let start = -std::f32::consts::FRAC_PI_2;
+                let mut arc_pts = Vec::with_capacity(steps + 1);
+                let mut mesh = egui::Mesh::default();
+                let c_idx = mesh.vertices.len() as u32;
+                mesh.colored_vertex(center, fill);
+                for i in 0..=steps {
+                    let a = start + sweep * (i as f32 / steps as f32);
+                    let ax = center.x + radius * a.cos();
+                    let ay = center.y + radius * a.sin();
+                    arc_pts.push(Pos2::new(ax, ay));
+                    let fx = center.x + (radius - 3.0) * a.cos();
+                    let fy = center.y + (radius - 3.0) * a.sin();
+                    mesh.colored_vertex(Pos2::new(fx, fy), fill);
+                    if i > 0 {
+                        mesh.add_triangle(c_idx, c_idx + i as u32, c_idx + i as u32 + 1);
+                    }
                 }
+                p.add(egui::Shape::mesh(mesh));
+                p.add(egui::Shape::line(arc_pts, Stroke::new(5.5_f32, color)));
             }
-            p.add(egui::Shape::mesh(mesh));
-            p.add(egui::Shape::line(arc_pts, Stroke::new(5.5_f32, color)));
         }
 
         p.text(

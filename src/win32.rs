@@ -123,29 +123,85 @@ extern "system" {
         hrgn: *mut std::ffi::c_void,
         redraw: i32,
     ) -> i32;
-    fn GetWindowRect(
-        hwnd: windows::Win32::Foundation::HWND,
-        rect: *mut windows::Win32::Foundation::RECT,
-    ) -> i32;
     fn GetClientRect(
         hwnd: windows::Win32::Foundation::HWND,
         rect: *mut windows::Win32::Foundation::RECT,
     ) -> i32;
     fn GetDpiForWindow(hwnd: windows::Win32::Foundation::HWND) -> u32;
+    fn SetWindowPos(
+        hwnd: windows::Win32::Foundation::HWND,
+        hwnd_insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
 }
+
+const GWL_STYLE_IDX: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX =
+    windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX(-16);
+const WS_POPUP: i32 = 0x8000_0000u32 as i32;
+const WS_VISIBLE: i32 = 0x1000_0000;
+const WS_CAPTION: i32 = 0x00C0_0000;
+const WS_THICKFRAME: i32 = 0x0004_0000;
+const WS_SYSMENU: i32 = 0x0008_0000;
+const WS_MINIMIZEBOX: i32 = 0x0002_0000;
+const WS_MAXIMIZEBOX: i32 = 0x0001_0000;
+const WS_BORDER: i32 = 0x0080_0000;
+const WS_DLGFRAME: i32 = 0x0040_0000;
+const HWND_TOPMOST: isize = -1;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
 
 pub fn make_widget_overlay_by_title(title: &str) {
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
             if !hwnd.0.is_null() {
+                // Force pure borderless WS_POPUP (eliminates ghost white "Widget Opt... [X]" titlebar!)
+                let style = GetWindowLongW(hwnd, GWL_STYLE_IDX);
+                let strip = WS_CAPTION
+                    | WS_THICKFRAME
+                    | WS_SYSMENU
+                    | WS_MINIMIZEBOX
+                    | WS_MAXIMIZEBOX
+                    | WS_BORDER
+                    | WS_DLGFRAME;
+                let new_style = (style & !strip) | WS_POPUP | WS_VISIBLE;
+                SetWindowLongW(hwnd, GWL_STYLE_IDX, new_style);
+
+                // Out of Alt+Tab and never steal focus from games
                 let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
                 SetWindowLongW(
                     hwnd,
                     GWL_EXSTYLE,
                     ex | (WS_EX_TOOLWINDOW.0 as i32) | (WS_EX_NOACTIVATE.0 as i32),
                 );
-                // True frosted glass blur inside the widget
+
+                // Apply style change immediately and keep topmost
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+
+                // Disable DWM non-client frame rendering completely (DWMWA_NCRENDERING_POLICY = 2, DWMNCRP_DISABLED = 1)
+                let nc_disabled: i32 = 1;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(2),
+                    &nc_disabled as *const _ as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+
+                // Frosted glass blur inside the exact rounded popup region
                 let mut accent = AccentPolicy {
                     accent_state: 3,
                     accent_flags: 0,
@@ -176,26 +232,15 @@ pub fn update_widget_round_region_by_title(title: &str) {
 }
 
 unsafe fn apply_round_region(hwnd: windows::Win32::Foundation::HWND, radius_logical: f32) {
-    let mut rc = windows::Win32::Foundation::RECT::default();
-    if GetWindowRect(hwnd, &mut rc) != 0 {
-        let w = rc.right - rc.left;
-        let h = rc.bottom - rc.top;
-        if w > 0 && h > 0 {
+    let mut client = windows::Win32::Foundation::RECT::default();
+    if GetClientRect(hwnd, &mut client) != 0 {
+        let cw = client.right - client.left;
+        let ch = client.bottom - client.top;
+        if cw > 0 && ch > 0 {
             let dpi = GetDpiForWindow(hwnd);
             let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
             let ellipse = (radius_logical * 2.0 * scale).round() as i32;
-            // Remove any residual OS non-client top/side overhang from borderless winit init
-            let mut client = windows::Win32::Foundation::RECT::default();
-            let (left, top, right, bottom) = if GetClientRect(hwnd, &mut client) != 0 {
-                let cw = client.right - client.left;
-                let ch = client.bottom - client.top;
-                let pad_x = ((w - cw) / 2).max(0);
-                let pad_top = (h - ch - pad_x).max(0);
-                (pad_x, pad_top, pad_x + cw + 1, pad_top + ch + 1)
-            } else {
-                (0, 0, w + 1, h + 1)
-            };
-            let rgn = CreateRoundRectRgn(left, top, right, bottom, ellipse, ellipse);
+            let rgn = CreateRoundRectRgn(0, 0, cw + 1, ch + 1, ellipse, ellipse);
             if !rgn.is_null() {
                 // System owns `rgn` after SetWindowRgn succeeds
                 let _ = SetWindowRgn(hwnd, rgn, 1);
