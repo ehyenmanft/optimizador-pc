@@ -107,6 +107,7 @@ pub struct OptimizerApp {
     bg_rx: Receiver<BgMsg>,
     last_game_check: Instant,
     last_tray_tip: Instant,
+    last_tray_tip_text: String,
     widget_minimized: bool,
     widget_resize_pending: bool,
     widget_purge_busy: bool,
@@ -170,6 +171,7 @@ impl OptimizerApp {
             bg_rx,
             last_game_check: Instant::now(),
             last_tray_tip: Instant::now(),
+            last_tray_tip_text: String::new(),
             widget_minimized: false,
             widget_resize_pending: false,
             widget_purge_busy: false,
@@ -185,8 +187,8 @@ impl OptimizerApp {
         app.refresh_hardware_async();
 
         if start_minimized {
-            cc.egui_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            app.log("Iniciado minimizado en la bandeja del sistema.");
+            cc.egui_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            app.log("Iniciado minimizado.");
         }
 
         app
@@ -401,7 +403,6 @@ impl OptimizerApp {
 
     fn show_main(&mut self, ctx: &egui::Context) {
         self.hidden_to_tray = false;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
@@ -523,8 +524,11 @@ impl OptimizerApp {
                 if self.turbo_on {
                     tip.push_str(" - TURBO");
                 }
-                if let Some(ref t) = self.tray {
-                    t.set_tooltip(&tip);
+                if tip != self.last_tray_tip_text {
+                    self.last_tray_tip_text = tip.clone();
+                    if let Some(ref t) = self.tray {
+                        t.set_tooltip(&tip);
+                    }
                 }
             }
         }
@@ -704,7 +708,7 @@ impl OptimizerApp {
         let w_size = if self.widget_minimized {
             Vec2::new(206.0, 38.0)
         } else {
-            Vec2::new(112.0, 526.0)
+            Vec2::new(112.0, 496.0)
         };
         let mut builder = ViewportBuilder::default()
             .with_title("Widget Optimizador PC")
@@ -1619,8 +1623,10 @@ impl eframe::App for OptimizerApp {
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
             if self.settings.close_to_tray {
+                // Cancel close and minimize cleanly instead of Visible(false), which stalls
+                // winit 0.30 / egui_glow and freezes the tray icon on Windows!
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 self.hidden_to_tray = true;
                 if !self.settings.tray_hint_shown {
                     self.settings.tray_hint_shown = true;
@@ -1629,6 +1635,11 @@ impl eframe::App for OptimizerApp {
             } else {
                 self.exit_app(ctx);
             }
+        }
+
+        // If user restored the window from the taskbar, un-flag hidden_to_tray
+        if self.hidden_to_tray && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            self.hidden_to_tray = false;
         }
 
         let snap = self.telemetry.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
@@ -1755,6 +1766,6 @@ impl eframe::App for OptimizerApp {
                 });
         }
 
-        ctx.request_repaint_after(Duration::from_millis(if self.hidden_to_tray { 500 } else { 250 }));
+        ctx.request_repaint_after(Duration::from_millis(250));
     }
 }
