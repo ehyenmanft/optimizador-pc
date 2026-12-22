@@ -49,7 +49,6 @@ pub fn list_top_processes(sys: &mut System, limit: usize) -> Vec<ProcessRow> {
                 name: base.to_string(),
                 pid: pid_u32,
                 ram_mb: proc_.memory() / (1024 * 1024),
-                priority: "—".to_string(),
             })
         })
         .collect();

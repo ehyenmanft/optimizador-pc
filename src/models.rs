@@ -116,7 +116,6 @@ pub struct ProcessRow {
     pub name: String,
     pub pid: u32,
     pub ram_mb: u64,
-    pub priority: String,
 }
 
 #[derive(Debug, Clone)]

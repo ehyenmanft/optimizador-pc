@@ -12,7 +12,10 @@ use crate::tray::{AppTray, TrayAction};
 use crate::tweaks;
 use crate::win32::{self, SingleInstance};
 use chrono::Local;
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
+use eframe::egui::{
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, RichText, Rounding,
+    Sense, Stroke, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -20,13 +23,35 @@ use std::thread;
 use std::time::{Duration, Instant};
 use sysinfo::System;
 
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    let r = ((r as u16 * a as u16 + 127) / 255) as u8;
+    let g = ((g as u16 * a as u16 + 127) / 255) as u8;
+    let b = ((b as u16 * a as u16 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(r, g, b, a)
+}
+
+// Glass dark palette (properly premultiplied RGBA so egui renders real translucency!)
 const BG_DARK: Color32 = Color32::from_rgb(10, 13, 18);
-const BG_SIDEBAR: Color32 = Color32::from_rgb(14, 18, 26);
-const CARD_BG: Color32 = Color32::from_rgb(20, 26, 36);
-const CARD_BORDER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 28);
+const BG_SIDEBAR: Color32 = Color32::from_rgb(13, 17, 25);
+const BG_LOG: Color32 = Color32::from_rgb(11, 15, 22);
+const CARD_BG: Color32 = rgba(20, 26, 36, 210);
+const CARD_BORDER: Color32 = rgba(255, 255, 255, 32);
+const DIVIDER: Color32 = rgba(255, 255, 255, 20);
+const GLASS_BTN_BG: Color32 = rgba(255, 255, 255, 22);
+const GLASS_BTN_HOVER: Color32 = rgba(255, 255, 255, 38);
+const GLASS_BTN_BORDER: Color32 = rgba(255, 255, 255, 42);
+const TRACK_BG: Color32 = rgba(255, 255, 255, 30);
+const SWITCH_OFF_BG: Color32 = rgba(255, 255, 255, 48);
+const SWITCH_OFF_DISABLED: Color32 = rgba(255, 255, 255, 22);
+const NAV_HOVER_BG: Color32 = rgba(255, 255, 255, 18);
+
 const ACCENT: Color32 = Color32::from_rgb(118, 185, 0);
-const ACCENT_DIM: Color32 = Color32::from_rgba_premultiplied(118, 185, 0, 42);
+const ACCENT_BRIGHT: Color32 = Color32::from_rgb(154, 224, 34);
+const ACCENT_TINT: Color32 = rgba(118, 185, 0, 38);
+const ACCENT_BORDER: Color32 = rgba(118, 185, 0, 140);
+
 const TEXT_PRI: Color32 = Color32::from_rgb(240, 244, 250);
+const TEXT_NAV: Color32 = Color32::from_rgb(201, 209, 219);
 const TEXT_SEC: Color32 = Color32::from_rgb(154, 164, 178);
 const TEXT_MUTED: Color32 = Color32::from_rgb(94, 104, 120);
 
@@ -37,12 +62,17 @@ const PIE_TEMP: Color32 = Color32::from_rgb(245, 158, 11);
 const PIE_DISK: Color32 = Color32::from_rgb(20, 184, 166);
 const PIE_WARN: Color32 = Color32::from_rgb(245, 158, 11);
 const PIE_ALERT: Color32 = Color32::from_rgb(239, 68, 68);
+const PIE_TRACK: Color32 = rgba(255, 255, 255, 36);
+const PIE_INNER_BG: Color32 = rgba(0, 0, 0, 56);
+
+const WIDGET_BG: Color32 = rgba(16, 21, 30, 232);
+const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 48);
 
 enum BgMsg {
     Log(String),
     HwReady(HwFacts),
     AudioReady(String),
-    PurgeDone(Result<u64, u32>, bool), // (result, from_widget)
+    PurgeDone(Result<u64, u32>, bool),
 }
 
 pub struct OptimizerApp {
@@ -86,7 +116,12 @@ pub struct OptimizerApp {
 }
 
 impl OptimizerApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, instance: Option<SingleInstance>, start_minimized: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        instance: Option<SingleInstance>,
+        start_minimized: bool,
+    ) -> Self {
+        Self::setup_fonts(&cc.egui_ctx);
         Self::setup_style(&cc.egui_ctx);
 
         let settings = config::load_settings();
@@ -151,25 +186,100 @@ impl OptimizerApp {
         app
     }
 
+    fn setup_fonts(ctx: &egui::Context) {
+        let mut fonts = FontDefinitions::default();
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+            fonts
+                .font_data
+                .insert("segoe_ui".to_owned(), FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "segoe_ui".to_owned());
+        }
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+            fonts
+                .font_data
+                .insert("consolas".to_owned(), FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .insert(0, "consolas".to_owned());
+        }
+        ctx.set_fonts(fonts);
+    }
+
     fn setup_style(ctx: &egui::Context) {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG_DARK;
         visuals.window_fill = CARD_BG;
         visuals.window_stroke = Stroke::new(1.0_f32, CARD_BORDER);
         visuals.window_rounding = Rounding::same(12.0);
+        visuals.extreme_bg_color = Color32::from_rgba_unmultiplied(10, 14, 20, 220);
+        visuals.faint_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 10);
+        visuals.override_text_color = Some(TEXT_PRI);
+
         visuals.widgets.noninteractive.bg_fill = CARD_BG;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, DIVIDER);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRI);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgba_premultiplied(255, 255, 255, 18);
+        visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
+
+        visuals.widgets.inactive.bg_fill = GLASS_BTN_BG;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, GLASS_BTN_BORDER);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRI);
         visuals.widgets.inactive.rounding = Rounding::same(8.0);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgba_premultiplied(255, 255, 255, 34);
+
+        visuals.widgets.hovered.bg_fill = GLASS_BTN_HOVER;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 68));
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
         visuals.widgets.hovered.rounding = Rounding::same(8.0);
+
         visuals.widgets.active.bg_fill = ACCENT;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
         visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::BLACK);
         visuals.widgets.active.rounding = Rounding::same(8.0);
-        visuals.selection.bg_fill = ACCENT_DIM;
+
+        visuals.selection.bg_fill = ACCENT_TINT;
         visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
         ctx.set_visuals(visuals);
+    }
+
+    // --- Vector icon helpers (zero missing-glyph boxes!) ---
+    fn paint_bolt(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+        let s = radius / 12.0;
+        let pts = vec![
+            Pos2::new(center.x + 2.0 * s, center.y - 10.0 * s),
+            Pos2::new(center.x - 6.0 * s, center.y + 1.5 * s),
+            Pos2::new(center.x - 0.5 * s, center.y + 1.5 * s),
+            Pos2::new(center.x - 2.0 * s, center.y + 10.0 * s),
+            Pos2::new(center.x + 6.0 * s, center.y - 1.5 * s),
+            Pos2::new(center.x + 0.5 * s, center.y - 1.5 * s),
+        ];
+        painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    }
+
+    fn widget_icon_button(ui: &mut egui::Ui, tooltip: &str, draw: impl FnOnce(&egui::Painter, Pos2, Color32)) -> bool {
+        let size = Vec2::new(24.0, 20.0);
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                Rounding::same(5.0),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+            );
+        }
+        let col = if resp.hovered() { TEXT_PRI } else { TEXT_SEC };
+        draw(ui.painter(), rect.center(), col);
+        resp.on_hover_text(tooltip).clicked()
+    }
+
+    fn paint_down_arrow(painter: &egui::Painter, center: Pos2, color: Color32) {
+        let stroke = Stroke::new(1.4_f32, color);
+        painter.line_segment([Pos2::new(center.x, center.y - 4.0), Pos2::new(center.x, center.y + 3.5)], stroke);
+        painter.line_segment([Pos2::new(center.x - 3.0, center.y + 1.0), Pos2::new(center.x, center.y + 4.0)], stroke);
+        painter.line_segment([Pos2::new(center.x + 3.0, center.y + 1.0), Pos2::new(center.x, center.y + 4.0)], stroke);
     }
 
     fn log(&mut self, msg: impl Into<String>) {
@@ -298,7 +408,6 @@ impl OptimizerApp {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
-        // Channel messages from worker threads
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
                 BgMsg::Log(line) => self.log(line),
@@ -346,14 +455,12 @@ impl OptimizerApp {
             }
         }
 
-        // Single-instance show event
         if let Some(ref inst) = self.instance {
             if inst.poll_show_request() {
                 self.show_main(ctx);
             }
         }
 
-        // System tray menu events
         let actions: Vec<TrayAction> = if let Some(ref tray) = self.tray {
             let mut v = Vec::new();
             while let Some(a) = tray.poll_event() {
@@ -398,7 +505,6 @@ impl OptimizerApp {
             }
         }
 
-        // Periodic tray tooltip update
         if self.last_tray_tip.elapsed() >= Duration::from_secs(2) {
             self.last_tray_tip = Instant::now();
             if let Ok(snap) = self.telemetry.snapshot.lock() {
@@ -412,7 +518,6 @@ impl OptimizerApp {
             }
         }
 
-        // Periodic game watcher
         if self.last_game_check.elapsed() >= Duration::from_secs(4) {
             self.last_game_check = Instant::now();
             let running = processes::find_running_games(&mut self.sys, &self.settings.games);
@@ -456,57 +561,84 @@ impl OptimizerApp {
             resp.mark_changed();
         }
         let bg = if *value {
-            if enabled { ACCENT } else { ACCENT.linear_multiply(0.45) }
+            if enabled {
+                ACCENT
+            } else {
+                ACCENT.linear_multiply(0.45)
+            }
+        } else if enabled {
+            SWITCH_OFF_BG
         } else {
-            Color32::from_rgba_premultiplied(255, 255, 255, if enabled { 55 } else { 25 })
+            SWITCH_OFF_DISABLED
+        };
+        let border = if *value {
+            ACCENT_BORDER
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 40)
         };
         let painter = ui.painter();
         painter.rect_filled(rect, Rounding::same(11.0), bg);
-        let cx = if *value { rect.right() - 11.0 } else { rect.left() + 11.0 };
+        painter.rect_stroke(rect, Rounding::same(11.0), Stroke::new(1.0_f32, border));
+        let cx = if *value {
+            rect.right() - 11.0
+        } else {
+            rect.left() + 11.0
+        };
         let knob_color = if *value { Color32::BLACK } else { Color32::WHITE };
-        painter.circle_filled(Pos2::new(cx, rect.center().y), 8.0, knob_color);
+        painter.circle_filled(Pos2::new(cx, rect.center().y), 7.5, knob_color);
         clicked
     }
 
     fn accent_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         ui.add(
-            egui::Button::new(RichText::new(label).color(Color32::BLACK).strong())
+            egui::Button::new(RichText::new(label).color(Color32::BLACK).size(13.0).strong())
                 .fill(ACCENT)
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::same(8.0))
-                .min_size(Vec2::new(0.0, 32.0)),
+                .stroke(Stroke::new(1.0_f32, ACCENT_BRIGHT))
+                .rounding(Rounding::same(9.0))
+                .min_size(Vec2::new(0.0, 34.0)),
         )
     }
 
     fn glass_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         ui.add(
-            egui::Button::new(RichText::new(label).color(TEXT_PRI))
-                .fill(Color32::from_rgba_premultiplied(255, 255, 255, 20))
-                .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-                .rounding(Rounding::same(8.0))
-                .min_size(Vec2::new(0.0, 32.0)),
+            egui::Button::new(RichText::new(label).color(TEXT_PRI).size(12.5))
+                .fill(GLASS_BTN_BG)
+                .stroke(Stroke::new(1.0_f32, GLASS_BTN_BORDER))
+                .rounding(Rounding::same(9.0))
+                .min_size(Vec2::new(0.0, 34.0)),
         )
     }
 
-    fn card<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    fn card<R>(
+        ui: &mut egui::Ui,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::InnerResponse<R> {
         egui::Frame::none()
             .fill(CARD_BG)
             .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-            .rounding(Rounding::same(12.0))
-            .inner_margin(egui::Margin::same(14.0))
+            .rounding(Rounding::same(14.0))
+            .inner_margin(egui::Margin::same(16.0))
             .show(ui, add_contents)
     }
 
-    fn draw_pie(ui: &mut egui::Ui, pct: Option<f32>, label_val: &str, title: &str, base_color: Color32, warn_at: f32, alert_at: f32) -> egui::Response {
-        let size = Vec2::new(56.0, 56.0);
+    fn draw_pie(
+        ui: &mut egui::Ui,
+        pct: Option<f32>,
+        label_val: &str,
+        title: &str,
+        base_color: Color32,
+        warn_at: f32,
+        alert_at: f32,
+    ) -> egui::Response {
+        let size = Vec2::new(52.0, 52.0);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter();
         let center = rect.center();
-        let radius = 22.0;
+        let radius = 21.0;
 
-        // Track ring
-        p.circle_filled(center, radius, Color32::from_rgba_premultiplied(0, 0, 0, 60));
-        p.circle_stroke(center, radius, Stroke::new(5.5_f32, Color32::from_rgba_premultiplied(255, 255, 255, 34)));
+        // Concentric glass ring track
+        p.circle_filled(center, radius, PIE_INNER_BG);
+        p.circle_stroke(center, radius, Stroke::new(5.5_f32, PIE_TRACK));
 
         if let Some(raw) = pct {
             let v = raw.clamp(1.0, 100.0);
@@ -517,7 +649,7 @@ impl OptimizerApp {
             } else {
                 base_color
             };
-            let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45);
+            let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 46);
             let sweep = (v / 100.0) * TAU;
             let steps = ((sweep / TAU) * 48.0).ceil().max(4.0) as usize;
             let start = -std::f32::consts::FRAC_PI_2;
@@ -526,8 +658,14 @@ impl OptimizerApp {
             fan_pts.push(center);
             for i in 0..=steps {
                 let a = start + sweep * (i as f32 / steps as f32);
-                arc_pts.push(Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin()));
-                fan_pts.push(Pos2::new(center.x + (radius - 3.0) * a.cos(), center.y + (radius - 3.0) * a.sin()));
+                arc_pts.push(Pos2::new(
+                    center.x + radius * a.cos(),
+                    center.y + radius * a.sin(),
+                ));
+                fan_pts.push(Pos2::new(
+                    center.x + (radius - 3.0) * a.cos(),
+                    center.y + (radius - 3.0) * a.sin(),
+                ));
             }
             p.add(egui::Shape::convex_polygon(fan_pts, fill, Stroke::NONE));
             p.add(egui::Shape::line(arc_pts, Stroke::new(5.5_f32, color)));
@@ -540,9 +678,7 @@ impl OptimizerApp {
             FontId::proportional(10.5),
             TEXT_PRI,
         );
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(title).size(9.5).color(TEXT_SEC).strong());
-        });
+        ui.label(RichText::new(title).size(9.5).color(TEXT_SEC).strong());
         resp
     }
 
@@ -551,9 +687,9 @@ impl OptimizerApp {
             return;
         }
         let w_size = if self.widget_minimized {
-            Vec2::new(204.0, 38.0)
+            Vec2::new(206.0, 38.0)
         } else {
-            Vec2::new(112.0, 488.0)
+            Vec2::new(112.0, 526.0)
         };
         let mut builder = ViewportBuilder::default()
             .with_title("Widget Optimizador PC")
@@ -571,130 +707,179 @@ impl OptimizerApp {
         let vp_id = ViewportId::from_hash_of("optimizador_widget");
         ctx.show_viewport_immediate(vp_id, builder, |wctx, _class| {
             wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
-            let panel_frame = egui::Frame::none()
-                .fill(Color32::from_rgba_unmultiplied(18, 24, 34, 238))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(255, 255, 255, 48)))
-                .rounding(Rounding::same(14.0))
-                .inner_margin(egui::Margin::symmetric(8.0, 6.0));
 
-            egui::CentralPanel::default().frame(panel_frame).show(wctx, |ui| {
-                // Drag area + top buttons
-                ui.horizontal(|ui| {
-                    if self.widget_minimized {
-                        ui.label(
-                            RichText::new(format!("CPU {:.0}% · RAM {:.0}%", snap.cpu_pct, snap.ram_pct))
+            // Fully transparent root panel so rounded corners never show black squares
+            let panel_frame = egui::Frame::none()
+                .fill(WIDGET_BG)
+                .stroke(Stroke::new(1.0_f32, WIDGET_BORDER))
+                .rounding(Rounding::same(16.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 8.0));
+
+            egui::CentralPanel::default()
+                .frame(panel_frame)
+                .show(wctx, |ui| {
+                    // Top bar with crisp vector buttons
+                    ui.horizontal(|ui| {
+                        if self.widget_minimized {
+                            ui.label(
+                                RichText::new(format!(
+                                    "CPU {:.0}% · RAM {:.0}%",
+                                    snap.cpu_pct, snap.ram_pct
+                                ))
                                 .size(10.5)
                                 .color(Color32::from_rgb(183, 240, 81))
                                 .strong(),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if ui.small_button("✕").on_hover_text("Cerrar widget (vuelve desde la bandeja)").clicked() {
-                            self.settings.widget = false;
-                            if let Some(ref t) = self.tray {
-                                t.set_widget(false);
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            // Close button (X)
+                            if Self::widget_icon_button(
+                                ui,
+                                "Cerrar widget (vuelve desde la bandeja)",
+                                |p, c, col| {
+                                    let st = Stroke::new(1.4_f32, col);
+                                    p.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], st);
+                                    p.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)], st);
+                                },
+                            ) {
+                                self.settings.widget = false;
+                                if let Some(ref t) = self.tray {
+                                    t.set_widget(false);
+                                }
+                                self.save_settings();
                             }
-                            self.save_settings();
-                        }
-                        let min_glyph = if self.widget_minimized { "□" } else { "—" };
-                        if ui.small_button(min_glyph).on_hover_text("Minimizar / Restaurar").clicked() {
-                            self.widget_minimized = !self.widget_minimized;
-                        }
-                        if ui.small_button("⬈").on_hover_text("Abrir panel principal").clicked() {
-                            self.show_main(ctx);
-                        }
+                            // Minimize / Restore button
+                            let is_min = self.widget_minimized;
+                            if Self::widget_icon_button(
+                                ui,
+                                if is_min { "Restaurar" } else { "Minimizar" },
+                                |p, c, col| {
+                                    let st = Stroke::new(1.3_f32, col);
+                                    if is_min {
+                                        p.rect_stroke(Rect::from_center_size(c, Vec2::new(8.0, 8.0)), Rounding::same(1.0), st);
+                                    } else {
+                                        p.line_segment([Pos2::new(c.x - 4.5, c.y + 1.0), Pos2::new(c.x + 4.5, c.y + 1.0)], st);
+                                    }
+                                },
+                            ) {
+                                self.widget_minimized = !self.widget_minimized;
+                            }
+                            // Open main panel button
+                            if Self::widget_icon_button(
+                                ui,
+                                "Abrir panel principal",
+                                |p, c, col| {
+                                    let st = Stroke::new(1.3_f32, col);
+                                    p.rect_stroke(Rect::from_center_size(Pos2::new(c.x - 0.5, c.y + 0.5), Vec2::new(8.0, 8.0)), Rounding::same(1.0), st);
+                                    p.line_segment([Pos2::new(c.x - 1.0, c.y + 1.0), Pos2::new(c.x + 4.5, c.y - 4.5)], st);
+                                    p.line_segment([Pos2::new(c.x + 1.0, c.y - 4.5), Pos2::new(c.x + 4.5, c.y - 4.5)], st);
+                                    p.line_segment([Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y - 1.0)], st);
+                                },
+                            ) {
+                                self.show_main(ctx);
+                            }
+                        });
                     });
+
+                    // Allow dragging by empty widget background
+                    if ui.rect_contains_pointer(ui.max_rect())
+                        && wctx.input(|i| i.pointer.primary_down() && i.pointer.is_moving())
+                        && !ui.ctx().is_using_pointer()
+                    {
+                        wctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+
+                    if !self.widget_minimized {
+                        ui.add_space(4.0);
+                        ui.vertical_centered(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            Self::draw_pie(ui, Some(snap.cpu_pct), &format!("{:.0}%", snap.cpu_pct), "CPU", PIE_CPU, 78.0, 90.0);
+                            ui.add_space(5.0);
+                            Self::draw_pie(ui, Some(snap.ram_pct), &format!("{:.0}%", snap.ram_pct), "RAM", PIE_RAM, 80.0, 92.0);
+                            ui.add_space(5.0);
+                            let gpu_lbl = snap.gpu_pct.map(|g| format!("{g:.0}%")).unwrap_or_else(|| "N/D".to_string());
+                            Self::draw_pie(ui, snap.gpu_pct, &gpu_lbl, "GPU", PIE_GPU, 80.0, 92.0)
+                                .on_hover_text(format!("Memoria GPU: {}", format_gb(snap.gpu_mem_bytes)));
+                            ui.add_space(5.0);
+                            let tmp_lbl = snap.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "N/D".to_string());
+                            let tmp_tip = if snap.temp_c.is_some() {
+                                format!("Fuente: {}", snap.temp_source)
+                            } else {
+                                "Sensor no expuesto por el hardware".to_string()
+                            };
+                            Self::draw_pie(ui, snap.temp_c, &tmp_lbl, "TEMP", PIE_TEMP, 72.0, 84.0)
+                                .on_hover_text(tmp_tip);
+                            ui.add_space(5.0);
+                            let disk_lbl = if snap.disk_total_bytes > 0 {
+                                format!("{:.0}%", snap.disk_pct)
+                            } else {
+                                "--%".to_string()
+                            };
+                            let disk_pct = if snap.disk_total_bytes > 0 { Some(snap.disk_pct) } else { None };
+                            Self::draw_pie(ui, disk_pct, &disk_lbl, "DISCOS", PIE_DISK, 80.0, 90.0)
+                                .on_hover_text(&snap.disks_summary);
+
+                            ui.add_space(6.0);
+                            let (sep_r, _) = ui.allocate_exact_size(Vec2::new(72.0, 1.0), Sense::hover());
+                            ui.painter().rect_filled(sep_r, Rounding::ZERO, DIVIDER);
+                            ui.add_space(5.0);
+
+                            // Compact network rate with vector down arrow
+                            let rate_str = format_rate(snap.net_down_bps);
+                            let net_resp = ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                let (ar, _) = ui.allocate_exact_size(Vec2::new(10.0, 12.0), Sense::hover());
+                                Self::paint_down_arrow(ui.painter(), ar.center(), TEXT_SEC);
+                                ui.label(RichText::new(&rate_str).size(9.5).color(TEXT_SEC));
+                            }).response;
+                            net_resp.on_hover_text(format!(
+                                "Descarga: {} · Subida: {}",
+                                format_rate(snap.net_down_bps),
+                                format_rate(snap.net_up_bps)
+                            ));
+
+                            ui.add_space(6.0);
+
+                            // Pulsing green RAM purge button with vector lightning bolt
+                            let btn_size = Vec2::new(38.0, 38.0);
+                            let (brect, bresp) = ui.allocate_exact_size(btn_size, Sense::click());
+                            let bp = ui.painter();
+                            bp.circle_filled(brect.center(), 18.0, Color32::from_rgb(11, 14, 20));
+                            bp.circle_stroke(brect.center(), 18.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58)));
+                            let cap_r = if self.widget_purge_busy || bresp.is_pointer_button_down_on() {
+                                12.5
+                            } else {
+                                14.5
+                            };
+                            let cap_col = if bresp.hovered() {
+                                ACCENT_BRIGHT
+                            } else {
+                                ACCENT
+                            };
+                            bp.circle_filled(brect.center(), cap_r, cap_col);
+                            Self::paint_bolt(bp, brect.center(), 8.5, Color32::from_rgb(14, 20, 6));
+                            if bresp.on_hover_text("Liberar RAM caché (memoria en espera)").clicked() {
+                                self.trigger_purge(true);
+                            }
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(&self.widget_purge_label).size(9.5).color(TEXT_SEC));
+                        });
+                    }
                 });
 
-                // Drag window when dragging empty background
-                if ui.rect_contains_pointer(ui.max_rect())
-                    && wctx.input(|i| i.pointer.primary_down() && i.pointer.is_moving())
-                    && !ui.ctx().is_using_pointer()
-                {
-                    wctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-
-                if !self.widget_minimized {
-                    ui.add_space(4.0);
-                    ui.vertical_centered(|ui| {
-                        Self::draw_pie(ui, Some(snap.cpu_pct), &format!("{:.0}%", snap.cpu_pct), "CPU", PIE_CPU, 78.0, 90.0);
-                        ui.add_space(4.0);
-                        Self::draw_pie(ui, Some(snap.ram_pct), &format!("{:.0}%", snap.ram_pct), "RAM", PIE_RAM, 80.0, 92.0);
-                        ui.add_space(4.0);
-                        let gpu_lbl = snap.gpu_pct.map(|g| format!("{g:.0}%")).unwrap_or_else(|| "N/D".to_string());
-                        Self::draw_pie(ui, snap.gpu_pct, &gpu_lbl, "GPU", PIE_GPU, 80.0, 92.0)
-                            .on_hover_text(format!("Memoria GPU: {}", format_gb(snap.gpu_mem_bytes)));
-                        ui.add_space(4.0);
-                        let tmp_lbl = snap.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "N/D".to_string());
-                        let tmp_tip = if snap.temp_c.is_some() {
-                            format!("Fuente: {}", snap.temp_source)
-                        } else {
-                            "Sensor no expuesto por el hardware".to_string()
-                        };
-                        Self::draw_pie(ui, snap.temp_c, &tmp_lbl, "TEMP", PIE_TEMP, 72.0, 84.0)
-                            .on_hover_text(tmp_tip);
-                        ui.add_space(4.0);
-                        let disk_lbl = if snap.disk_total_bytes > 0 {
-                            format!("{:.0}%", snap.disk_pct)
-                        } else {
-                            "--%".to_string()
-                        };
-                        let disk_pct = if snap.disk_total_bytes > 0 { Some(snap.disk_pct) } else { None };
-                        Self::draw_pie(ui, disk_pct, &disk_lbl, "DISCOS", PIE_DISK, 80.0, 90.0)
-                            .on_hover_text(&snap.disks_summary);
-
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("↓ {}", format_rate(snap.net_down_bps)))
-                                .size(9.5)
-                                .color(TEXT_SEC),
-                        )
-                        .on_hover_text(format!(
-                            "Descarga: {} · Subida: {}",
-                            format_rate(snap.net_down_bps),
-                            format_rate(snap.net_up_bps)
-                        ));
-                        ui.add_space(4.0);
-
-                        // Green pulsing button to purge standby RAM
-                        let btn_size = Vec2::new(36.0, 36.0);
-                        let (brect, bresp) = ui.allocate_exact_size(btn_size, Sense::click());
-                        let bp = ui.painter();
-                        bp.circle_filled(brect.center(), 17.5, Color32::from_rgb(11, 14, 20));
-                        bp.circle_stroke(brect.center(), 17.5, Stroke::new(1.0_f32, Color32::from_rgb(77, 85, 104)));
-                        let cap_r = if self.widget_purge_busy || bresp.is_pointer_button_down_on() {
-                            12.0
-                        } else {
-                            14.0
-                        };
-                        let cap_col = if bresp.hovered() {
-                            Color32::from_rgb(154, 224, 34)
-                        } else {
-                            ACCENT
-                        };
-                        bp.circle_filled(brect.center(), cap_r, cap_col);
-                        bp.text(
-                            brect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "⚡",
-                            FontId::proportional(13.0),
-                            Color32::from_rgb(16, 20, 8),
-                        );
-                        if bresp.on_hover_text("Liberar RAM caché (memoria en espera)").clicked() {
-                            self.trigger_purge(true);
-                        }
-                        ui.label(RichText::new(&self.widget_purge_label).size(9.5).color(TEXT_SEC));
-                    });
-                }
-            });
-
-            // Persist position when moved
             if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
                 let p = outer.min;
-                let changed = self.settings.widget_x.map(|x| (x - p.x).abs() > 2.0).unwrap_or(true)
-                    || self.settings.widget_y.map(|y| (y - p.y).abs() > 2.0).unwrap_or(true);
+                let changed = self
+                    .settings
+                    .widget_x
+                    .map(|x| (x - p.x).abs() > 2.0)
+                    .unwrap_or(true)
+                    || self
+                        .settings
+                        .widget_y
+                        .map(|y| (y - p.y).abs() > 2.0)
+                        .unwrap_or(true);
                 if changed && p.x > -4000.0 && p.y > -4000.0 {
                     self.settings.widget_x = Some(p.x);
                     self.settings.widget_y = Some(p.y);
@@ -705,26 +890,28 @@ impl OptimizerApp {
 
     fn metric_card(ui: &mut egui::Ui, title: &str, big: &str, pct: f32, sub: &str, alert: bool) {
         Self::card(ui, |ui| {
-            ui.set_min_height(106.0);
-            ui.label(RichText::new(title).size(11.5).color(TEXT_SEC).strong());
+            ui.set_min_height(104.0);
+            ui.label(RichText::new(title).size(11.0).color(TEXT_SEC).strong());
             ui.add_space(4.0);
-            ui.label(RichText::new(big).size(25.0).color(TEXT_PRI).strong());
-            ui.add_space(6.0);
+            ui.label(RichText::new(big).size(26.0).color(TEXT_PRI).strong());
+            ui.add_space(8.0);
             let bar_col = if alert { PIE_ALERT } else { ACCENT };
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-            ui.painter().rect_filled(rect, Rounding::same(3.0), Color32::from_rgba_premultiplied(255, 255, 255, 30));
-            let fill_w = rect.width() * (pct.clamp(0.0, 100.0) / 100.0);
-            let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-            ui.painter().rect_filled(fill_rect, Rounding::same(3.0), bar_col);
-            ui.add_space(6.0);
-            ui.label(RichText::new(sub).size(11.0).color(TEXT_SEC));
+            ui.painter().rect_filled(rect, Rounding::same(3.0), TRACK_BG);
+            let fill_w = (rect.width() * (pct.clamp(0.0, 100.0) / 100.0)).max(0.0);
+            if fill_w > 0.5 {
+                let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
+                ui.painter().rect_filled(fill_rect, Rounding::same(3.0), bar_col);
+            }
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(TEXT_SEC)).truncate());
         });
     }
 
     fn page_panel(&mut self, ui: &mut egui::Ui, snap: &TelemetrySnapshot) {
-        ui.heading(RichText::new("Panel").size(22.0).color(TEXT_PRI).strong());
-        ui.label(RichText::new("Estado del equipo en tiempo real y acciones rápidas.").color(TEXT_SEC));
-        ui.add_space(12.0);
+        ui.label(RichText::new("Panel").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Estado del equipo en tiempo real y acciones rápidas.").size(12.5).color(TEXT_SEC));
+        ui.add_space(14.0);
 
         let hw_cpu = self
             .hw
@@ -764,8 +951,10 @@ impl OptimizerApp {
         });
 
         ui.add_space(12.0);
+        let row_min_h = 162.0;
         ui.columns(2, |cols| {
             Self::card(&mut cols[0], |ui| {
+                ui.set_min_height(row_min_h);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Modo Turbo").size(16.0).color(TEXT_PRI).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -779,16 +968,17 @@ impl OptimizerApp {
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(
-                        "Activa el plan de energía de máximo rendimiento y libera la memoria en espera. Al desactivarlo vuelve tu plan anterior.",
+                        "Activa el plan de energía de máximo rendimiento y libera la memoria en espera. Al desactivarlo vuelve tu plan anterior. Se activa solo cuando abres un juego de tu lista.",
                     )
-                    .size(12.0)
+                    .size(12.5)
                     .color(TEXT_SEC),
                 );
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                     if Self::glass_button(ui, "Liberar memoria").clicked() {
                         self.trigger_purge(false);
                     }
@@ -806,12 +996,13 @@ impl OptimizerApp {
             });
 
             Self::card(&mut cols[1], |ui| {
+                ui.set_min_height(row_min_h);
                 ui.label(RichText::new("Recomendaciones para tu PC").size(16.0).color(TEXT_PRI).strong());
                 ui.add_space(8.0);
                 if let Some(ref hw) = self.hw {
                     for line in &hw.recommendations {
-                        ui.label(RichText::new(line).size(12.5).color(Color32::from_rgb(201, 209, 219)));
-                        ui.add_space(3.0);
+                        ui.label(RichText::new(line).size(12.5).color(TEXT_NAV));
+                        ui.add_space(4.0);
                     }
                 } else {
                     ui.label(RichText::new("Analizando el equipo...").color(TEXT_SEC));
@@ -821,18 +1012,18 @@ impl OptimizerApp {
     }
 
     fn page_sistema(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Sistema y dual channel").size(22.0).color(TEXT_PRI).strong());
-        ui.label(RichText::new("Hardware detectado, estado de la RAM y mantenimiento del disco.").color(TEXT_SEC));
-        ui.add_space(10.0);
+        ui.label(RichText::new("Sistema y dual channel").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Hardware detectado, estado de la RAM y mantenimiento del disco.").size(12.5).color(TEXT_SEC));
+        ui.add_space(12.0);
 
         let report = self
             .hw
             .as_ref()
             .map(|h| h.report.as_str())
             .unwrap_or("Analizando hardware...");
-        let avail_h = (ui.available_height() - 48.0).max(160.0);
-        egui::ScrollArea::both().max_height(avail_h).show(ui, |ui| {
-            Self::card(ui, |ui| {
+        let avail_h = (ui.available_height() - 52.0).max(160.0);
+        Self::card(ui, |ui| {
+            egui::ScrollArea::both().max_height(avail_h).show(ui, |ui| {
                 ui.add(
                     egui::Label::new(RichText::new(report).monospace().size(12.5).color(TEXT_PRI))
                         .selectable(true),
@@ -840,8 +1031,9 @@ impl OptimizerApp {
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             if Self::glass_button(ui, "Analizar de nuevo").clicked() {
                 self.refresh_hardware_async();
             }
@@ -881,17 +1073,18 @@ impl OptimizerApp {
     }
 
     fn page_optimizar(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Optimizar Windows").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Optimizar Windows").size(22.0).color(TEXT_PRI).strong());
         ui.label(
             RichText::new(
                 "Elige los ajustes y pulsa Aplicar. Los valores originales se guardan y puedes revertirlos cuando quieras.",
             )
+            .size(12.5)
             .color(TEXT_SEC),
         );
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         let hags_ok = self.hw.as_ref().map(|h| h.hags_supported).unwrap_or(true);
-        let avail_h = (ui.available_height() - 48.0).max(160.0);
+        let avail_h = (ui.available_height() - 52.0).max(160.0);
         egui::ScrollArea::vertical().max_height(avail_h).show(ui, |ui| {
             for (i, def) in tweaks::OPT_DEFS.iter().enumerate() {
                 let enabled = !(def.requires_hags && !hags_ok);
@@ -901,7 +1094,7 @@ impl OptimizerApp {
                         if Self::toggle_switch(ui, &mut v, enabled) {
                             self.opt_selected[i] = v;
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         ui.vertical(|ui| {
                             ui.label(RichText::new(def.title).size(13.5).color(TEXT_PRI).strong());
                             let mut desc = def.desc.to_string();
@@ -912,12 +1105,13 @@ impl OptimizerApp {
                         });
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             if Self::glass_button(ui, "Crear punto de restauración").clicked() {
                 let tx = self.bg_tx.clone();
                 self.log("Creando punto de restauración en segundo plano...");
@@ -953,42 +1147,45 @@ impl OptimizerApp {
     }
 
     fn page_procesos(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Procesos").size(22.0).color(TEXT_PRI).strong());
-        ui.label(RichText::new("Los programas que más RAM usan. Selecciona uno o varios para cerrarlos o darles prioridad alta.").color(TEXT_SEC));
-        ui.add_space(8.0);
+        ui.label(RichText::new("Procesos").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Los programas que más RAM usan. Selecciona uno o varios para cerrarlos o darles prioridad alta.").size(12.5).color(TEXT_SEC));
+        ui.add_space(10.0);
 
         if self.proc_rows.is_empty() {
             self.proc_rows = processes::list_top_processes(&mut self.sys, 60);
         }
 
-        let avail_h = (ui.available_height() - 48.0).max(160.0);
-        egui::ScrollArea::vertical().max_height(avail_h).show(ui, |ui| {
-            egui::Grid::new("proc_grid").striped(true).num_columns(4).min_col_width(80.0).show(ui, |ui| {
-                ui.label(RichText::new("Sel").strong().color(TEXT_SEC));
-                ui.label(RichText::new("Proceso").strong().color(TEXT_SEC));
-                ui.label(RichText::new("PID").strong().color(TEXT_SEC));
-                ui.label(RichText::new("RAM (MB)").strong().color(TEXT_SEC));
-                ui.end_row();
-
-                for row in &self.proc_rows {
-                    let mut sel = self.proc_selected.contains(&row.pid);
-                    if ui.checkbox(&mut sel, "").changed() {
-                        if sel {
-                            self.proc_selected.insert(row.pid);
-                        } else {
-                            self.proc_selected.remove(&row.pid);
-                        }
-                    }
-                    ui.label(&row.name);
-                    ui.label(row.pid.to_string());
-                    ui.label(row.ram_mb.to_string());
+        let avail_h = (ui.available_height() - 52.0).max(160.0);
+        Self::card(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(avail_h).show(ui, |ui| {
+                egui::Grid::new("proc_grid").striped(true).num_columns(4).spacing([20.0, 6.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Sel").strong().color(TEXT_SEC));
+                    ui.label(RichText::new("Proceso").strong().color(TEXT_SEC));
+                    ui.label(RichText::new("PID").strong().color(TEXT_SEC));
+                    ui.label(RichText::new("RAM (MB)").strong().color(TEXT_SEC));
                     ui.end_row();
-                }
+
+                    for row in &self.proc_rows {
+                        let mut sel = self.proc_selected.contains(&row.pid);
+                        if ui.checkbox(&mut sel, "").changed() {
+                            if sel {
+                                self.proc_selected.insert(row.pid);
+                            } else {
+                                self.proc_selected.remove(&row.pid);
+                            }
+                        }
+                        ui.label(&row.name);
+                        ui.label(RichText::new(row.pid.to_string()).color(TEXT_SEC));
+                        ui.label(RichText::new(row.ram_mb.to_string()).strong());
+                        ui.end_row();
+                    }
+                });
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             if Self::glass_button(ui, "Actualizar").clicked() {
                 self.proc_rows = processes::list_top_processes(&mut self.sys, 60);
                 self.proc_selected.clear();
@@ -1042,46 +1239,49 @@ impl OptimizerApp {
     }
 
     fn page_arranque(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Programas de arranque").size(22.0).color(TEXT_PRI).strong());
-        ui.label(RichText::new("Usa el mismo mecanismo reversible (StartupApproved) que el Administrador de tareas.").color(TEXT_SEC));
-        ui.add_space(8.0);
+        ui.label(RichText::new("Programas de arranque").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Usa el mismo mecanismo reversible (StartupApproved) que el Administrador de tareas.").size(12.5).color(TEXT_SEC));
+        ui.add_space(10.0);
 
         if !self.startup_loaded {
             self.startup_items = startup::get_startup_items();
             self.startup_loaded = true;
         }
 
-        let avail_h = (ui.available_height() - 48.0).max(160.0);
-        egui::ScrollArea::both().max_height(avail_h).show(ui, |ui| {
-            egui::Grid::new("startup_grid").striped(true).num_columns(5).show(ui, |ui| {
-                ui.label(RichText::new("Sel").strong().color(TEXT_SEC));
-                ui.label(RichText::new("Programa").strong().color(TEXT_SEC));
-                ui.label(RichText::new("Estado").strong().color(TEXT_SEC));
-                ui.label(RichText::new("Origen").strong().color(TEXT_SEC));
-                ui.label(RichText::new("Comando").strong().color(TEXT_SEC));
-                ui.end_row();
-
-                for (i, item) in self.startup_items.iter().enumerate() {
-                    let mut sel = self.startup_selected.contains(&i);
-                    if ui.checkbox(&mut sel, "").changed() {
-                        if sel {
-                            self.startup_selected.insert(i);
-                        } else {
-                            self.startup_selected.remove(&i);
-                        }
-                    }
-                    ui.label(&item.name);
-                    let st_col = if item.enabled { ACCENT } else { TEXT_MUTED };
-                    ui.label(RichText::new(if item.enabled { "Activado" } else { "Desactivado" }).color(st_col));
-                    ui.label(RichText::new(&item.location).color(TEXT_SEC));
-                    ui.label(RichText::new(&item.command).size(11.5).color(TEXT_SEC));
+        let avail_h = (ui.available_height() - 52.0).max(160.0);
+        Self::card(ui, |ui| {
+            egui::ScrollArea::both().max_height(avail_h).show(ui, |ui| {
+                egui::Grid::new("startup_grid").striped(true).num_columns(5).spacing([18.0, 6.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Sel").strong().color(TEXT_SEC));
+                    ui.label(RichText::new("Programa").strong().color(TEXT_SEC));
+                    ui.label(RichText::new("Estado").strong().color(TEXT_SEC));
+                    ui.label(RichText::new("Origen").strong().color(TEXT_SEC));
+                    ui.label(RichText::new("Comando").strong().color(TEXT_SEC));
                     ui.end_row();
-                }
+
+                    for (i, item) in self.startup_items.iter().enumerate() {
+                        let mut sel = self.startup_selected.contains(&i);
+                        if ui.checkbox(&mut sel, "").changed() {
+                            if sel {
+                                self.startup_selected.insert(i);
+                            } else {
+                                self.startup_selected.remove(&i);
+                            }
+                        }
+                        ui.label(&item.name);
+                        let st_col = if item.enabled { ACCENT } else { TEXT_MUTED };
+                        ui.label(RichText::new(if item.enabled { "Activado" } else { "Desactivado" }).color(st_col).strong());
+                        ui.label(RichText::new(&item.location).color(TEXT_SEC));
+                        ui.label(RichText::new(&item.command).size(11.5).color(TEXT_SEC));
+                        ui.end_row();
+                    }
+                });
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             if Self::glass_button(ui, "Actualizar").clicked() {
                 self.startup_items = startup::get_startup_items();
                 self.startup_selected.clear();
@@ -1116,13 +1316,14 @@ impl OptimizerApp {
     }
 
     fn page_juegos(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Mis juegos").size(22.0).color(TEXT_PRI).strong());
-        ui.label(RichText::new("Cuando abras uno de estos programas, se aplica prioridad alta y se activa el Modo Turbo automáticamente.").color(TEXT_SEC));
-        ui.add_space(8.0);
+        ui.label(RichText::new("Mis juegos").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Cuando abras uno de estos programas, se aplica prioridad alta y se activa el Modo Turbo automáticamente.").size(12.5).color(TEXT_SEC));
+        ui.add_space(10.0);
 
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             let enter = ui
-                .add_sized([280.0, 30.0], egui::TextEdit::singleline(&mut self.game_input).hint_text("Ejemplo: GTA5.exe"))
+                .add_sized([290.0, 34.0], egui::TextEdit::singleline(&mut self.game_input).hint_text("Ejemplo: GTA5.exe"))
                 .lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if enter || Self::accent_button(ui, "Agregar").clicked() {
@@ -1148,8 +1349,8 @@ impl OptimizerApp {
             }
         });
 
-        ui.add_space(8.0);
-        let avail_h = (ui.available_height() - 135.0).max(90.0);
+        ui.add_space(10.0);
+        let avail_h = (ui.available_height() - 140.0).max(90.0);
         Self::card(ui, |ui| {
             egui::ScrollArea::vertical().max_height(avail_h).show(ui, |ui| {
                 if self.settings.games.is_empty() {
@@ -1169,25 +1370,30 @@ impl OptimizerApp {
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         Self::card(ui, |ui| {
             let mut changed = false;
             ui.horizontal(|ui| {
                 changed |= Self::toggle_switch(ui, &mut self.settings.auto_priority, true);
+                ui.add_space(6.0);
                 ui.label("Dar prioridad alta al juego");
             });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 changed |= Self::toggle_switch(ui, &mut self.settings.auto_turbo, true);
+                ui.add_space(6.0);
                 ui.label("Activar el Modo Turbo mientras juego");
             });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 changed |= Self::toggle_switch(ui, &mut self.settings.notify, true);
+                ui.add_space(6.0);
                 ui.label("Avisarme con una notificación");
             });
             if changed {
                 self.save_settings();
             }
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             let status = if self.boosted_pids.is_empty() {
                 "Ningún juego de la lista está abierto.".to_string()
             } else {
@@ -1201,9 +1407,9 @@ impl OptimizerApp {
     }
 
     fn page_audio(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Audio").size(22.0).color(TEXT_PRI).strong());
-        ui.label(RichText::new("Volumen del altavoz, mejoras de sonido y solución de problemas.").color(TEXT_SEC));
-        ui.add_space(8.0);
+        ui.label(RichText::new("Audio").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Volumen del altavoz, mejoras de sonido y solución de problemas.").size(12.5).color(TEXT_SEC));
+        ui.add_space(10.0);
 
         if !self.audio_loaded {
             self.refresh_audio_async();
@@ -1213,15 +1419,20 @@ impl OptimizerApp {
         Self::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Volumen").size(14.5).strong());
+                ui.add_space(10.0);
                 if self.audio_ok {
-                    if ui.add(egui::Slider::new(&mut self.volume_pct, 0.0..=100.0).show_value(false)).changed() {
+                    if ui
+                        .add(egui::Slider::new(&mut self.volume_pct, 0.0..=100.0).show_value(false))
+                        .changed()
+                    {
                         let _ = win32::set_master_volume(self.volume_pct / 100.0);
                     }
                     ui.label(RichText::new(format!("{:.0}%", self.volume_pct)).size(16.0).strong());
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                     if Self::toggle_switch(ui, &mut self.muted, true) {
                         let _ = win32::set_master_mute(self.muted);
                     }
+                    ui.add_space(4.0);
                     ui.label("Silenciado");
                 } else {
                     ui.label(RichText::new("Control de volumen no disponible").color(TEXT_MUTED));
@@ -1229,8 +1440,9 @@ impl OptimizerApp {
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             if Self::accent_button(ui, "Volumen al 100%").clicked() {
                 let _ = win32::set_master_mute(false);
                 let _ = win32::set_master_volume(1.0);
@@ -1247,10 +1459,12 @@ impl OptimizerApp {
             if Self::glass_button(ui, "Reiniciar servicio de audio").clicked() {
                 let tx = self.bg_tx.clone();
                 self.log("Reiniciando servicios de audio...");
-                thread::spawn(move || {
-                    match tweaks::restart_audio_services() {
-                        Ok(m) => { let _ = tx.send(BgMsg::Log(m)); }
-                        Err(e) => { let _ = tx.send(BgMsg::Log(format!("Error al reiniciar audio: {e}"))); }
+                thread::spawn(move || match tweaks::restart_audio_services() {
+                    Ok(m) => {
+                        let _ = tx.send(BgMsg::Log(m));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgMsg::Log(format!("Error al reiniciar audio: {e}")));
                     }
                 });
             }
@@ -1268,19 +1482,27 @@ impl OptimizerApp {
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         let avail_h = ui.available_height().max(120.0);
-        egui::ScrollArea::both().max_height(avail_h).show(ui, |ui| {
-            Self::card(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(&self.audio_report).monospace().size(12.0).color(TEXT_PRI)).selectable(true));
+        Self::card(ui, |ui| {
+            egui::ScrollArea::both().max_height(avail_h).show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&self.audio_report)
+                            .monospace()
+                            .size(12.0)
+                            .color(TEXT_PRI),
+                    )
+                    .selectable(true),
+                );
             });
         });
     }
 
     fn page_ajustes(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Ajustes").size(22.0).color(TEXT_PRI).strong());
-        ui.label(RichText::new("Comportamiento del programa y de la bandeja del sistema.").color(TEXT_SEC));
-        ui.add_space(10.0);
+        ui.label(RichText::new("Ajustes").size(22.0).color(TEXT_PRI).strong());
+        ui.label(RichText::new("Comportamiento del programa y de la bandeja del sistema.").size(12.5).color(TEXT_SEC));
+        ui.add_space(12.0);
 
         Self::card(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1292,16 +1514,18 @@ impl OptimizerApp {
                     }
                     self.autostart_on = autostart::is_autostart_enabled();
                 }
+                ui.add_space(8.0);
                 ui.label("Iniciar con Windows (minimizado en la bandeja, sin aviso de permisos)");
             });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if Self::toggle_switch(ui, &mut self.settings.close_to_tray, true) {
                     self.save_settings();
                 }
+                ui.add_space(8.0);
                 ui.label("Al cerrar la ventana, seguir funcionando en la bandeja del sistema");
             });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if Self::toggle_switch(ui, &mut self.settings.widget, true) {
                     if let Some(ref t) = self.tray {
@@ -1309,14 +1533,15 @@ impl OptimizerApp {
                     }
                     self.save_settings();
                 }
+                ui.add_space(8.0);
                 ui.label("Mostrar el widget flotante (CPU, RAM, GPU, Temp, Discos, red y pulsador RAM)");
             });
         });
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         Self::card(ui, |ui| {
             ui.label(RichText::new("Archivos del programa").size(15.0).strong());
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let paths = format!(
                 "Programa:  {}\nAjustes:   {}\nRespaldo:  {}",
                 config::exe_path().display(),
@@ -1324,8 +1549,9 @@ impl OptimizerApp {
                 config::backup_path().display()
             );
             ui.label(RichText::new(paths).monospace().size(12.0).color(TEXT_SEC));
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                 if Self::glass_button(ui, "Abrir carpeta del programa").clicked() {
                     win32::shell_open("explorer.exe", Some(&config::app_dir().to_string_lossy()));
                 }
@@ -1339,10 +1565,14 @@ impl OptimizerApp {
 }
 
 impl eframe::App for OptimizerApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Transparent clear so floating widget rounded corners never have black boxes
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background(ctx);
 
-        // Handle close-to-tray behavior
         if ctx.input(|i| i.viewport().close_requested()) && !self.exiting && self.settings.close_to_tray {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -1355,28 +1585,33 @@ impl eframe::App for OptimizerApp {
 
         let snap = self.telemetry.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
 
-        // Always keep floating widget viewport alive if enabled
         self.show_widget_viewport(ctx, &snap);
 
         if !self.hidden_to_tray {
-            // Left sidebar navigation
+            // Left sidebar
             egui::SidePanel::left("sidebar")
-                .exact_width(210.0)
-                .frame(egui::Frame::none().fill(BG_SIDEBAR).inner_margin(egui::Margin::same(12.0)))
+                .exact_width(214.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(BG_SIDEBAR)
+                        .stroke(Stroke::new(1.0_f32, DIVIDER))
+                        .inner_margin(egui::Margin::same(12.0)),
+                )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
                         ui.painter().circle_filled(r.center(), 13.0, ACCENT);
-                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "⚡", FontId::proportional(14.0), Color32::BLACK);
-                        ui.label(RichText::new("Optimizador PC").size(15.0).strong().color(TEXT_PRI));
+                        Self::paint_bolt(ui.painter(), r.center(), 8.0, Color32::BLACK);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Optimizador PC").size(14.5).strong().color(TEXT_PRI));
                     });
                     if self.turbo_on {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         egui::Frame::none()
-                            .fill(ACCENT_DIM)
-                            .stroke(Stroke::new(1.0_f32, ACCENT))
+                            .fill(ACCENT_TINT)
+                            .stroke(Stroke::new(1.0_f32, ACCENT_BORDER))
                             .rounding(Rounding::same(8.0))
-                            .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
                             .show(ui, |ui| {
                                 ui.label(RichText::new("TURBO ACTIVO").size(10.0).color(ACCENT).strong());
                             });
@@ -1395,23 +1630,27 @@ impl eframe::App for OptimizerApp {
                     ];
                     for (p, label) in nav_items {
                         let active = self.page == p;
-                        let bg = if active { ACCENT_DIM } else { Color32::TRANSPARENT };
-                        let fg = if active { TEXT_PRI } else { Color32::from_rgb(201, 209, 219) };
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
                         let fill = if active {
-                            bg
+                            ACCENT_TINT
                         } else if resp.hovered() {
-                            Color32::from_rgba_premultiplied(255, 255, 255, 18)
+                            NAV_HOVER_BG
                         } else {
                             Color32::TRANSPARENT
                         };
-                        ui.painter().rect_filled(rect, Rounding::same(8.0), fill);
+                        ui.painter().rect_filled(rect, Rounding::same(9.0), fill);
                         if active {
-                            let bar = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 7.0), Vec2::new(3.0, 20.0));
+                            ui.painter().rect_stroke(rect, Rounding::same(9.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(118, 185, 0, 75)));
+                            let bar = Rect::from_min_size(
+                                Pos2::new(rect.left() + 3.0, rect.top() + 8.0),
+                                Vec2::new(3.0, 20.0),
+                            );
                             ui.painter().rect_filled(bar, Rounding::same(2.0), ACCENT);
                         }
+                        let fg = if active { TEXT_PRI } else { TEXT_NAV };
                         ui.painter().text(
-                            Pos2::new(rect.left() + 14.0, rect.center().y),
+                            Pos2::new(rect.left() + 16.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             label,
                             FontId::proportional(13.5),
@@ -1420,18 +1659,27 @@ impl eframe::App for OptimizerApp {
                         if resp.clicked() {
                             self.page = p;
                         }
-                        ui.add_space(2.0);
+                        ui.add_space(3.0);
                     }
 
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                        ui.label(RichText::new(format!("Optimizador PC {APP_VERSION}")).size(11.0).color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(format!("Optimizador PC {APP_VERSION}"))
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
                     });
                 });
 
-            // Bottom log console
+            // Bottom live log console
             egui::TopBottomPanel::bottom("log_panel")
-                .exact_height(100.0)
-                .frame(egui::Frame::none().fill(Color32::from_rgb(12, 16, 22)).inner_margin(egui::Margin::symmetric(14.0, 8.0)))
+                .exact_height(98.0)
+                .frame(
+                    egui::Frame::none()
+                        .fill(BG_LOG)
+                        .stroke(Stroke::new(1.0_f32, DIVIDER))
+                        .inner_margin(egui::Margin::symmetric(18.0, 8.0)),
+                )
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                         for line in &self.logs {
@@ -1442,7 +1690,11 @@ impl eframe::App for OptimizerApp {
 
             // Main content area
             egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(BG_DARK).inner_margin(egui::Margin::same(18.0)))
+                .frame(
+                    egui::Frame::none()
+                        .fill(BG_DARK)
+                        .inner_margin(egui::Margin::same(20.0)),
+                )
                 .show(ctx, |ui| match self.page {
                     Page::Panel => self.page_panel(ui, &snap),
                     Page::Sistema => self.page_sistema(ui),
@@ -1455,7 +1707,6 @@ impl eframe::App for OptimizerApp {
                 });
         }
 
-        // Smooth 1s refresh without pegging CPU
         ctx.request_repaint_after(Duration::from_millis(if self.hidden_to_tray { 500 } else { 250 }));
     }
 }
