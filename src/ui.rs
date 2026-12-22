@@ -719,8 +719,12 @@ impl OptimizerApp {
             .with_resizable(false)
             .with_taskbar(false);
 
-        if let (Some(x), Some(y)) = (self.settings.widget_x, self.settings.widget_y) {
-            builder = builder.with_position(Pos2::new(x, y));
+        // Set initial position ONLY once when the viewport is first created!
+        // Passing with_position every frame creates an oscillation/tremble loop with outer_rect.
+        if !self.widget_overlay_applied {
+            if let (Some(x), Some(y)) = (self.settings.widget_x, self.settings.widget_y) {
+                builder = builder.with_position(Pos2::new(x, y));
+            }
         }
 
         let vp_id = ViewportId::from_hash_of("optimizador_widget");
@@ -911,22 +915,23 @@ impl OptimizerApp {
                     }
                 });
 
-            if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
-                let p = outer.min;
-                let changed = self
-                    .settings
-                    .widget_x
-                    .map(|x| (x - p.x).abs() > 2.0)
-                    .unwrap_or(true)
-                    || self
+            // Only save position once when pointer is released after dragging (never every frame!)
+            if wctx.input(|i| i.pointer.any_released()) {
+                if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
+                    let p = outer.min;
+                    let changed = self
                         .settings
-                        .widget_y
-                        .map(|y| (y - p.y).abs() > 2.0)
-                        .unwrap_or(true);
-                if changed && p.x > -4000.0 && p.y > -4000.0 {
-                    self.settings.widget_x = Some(p.x);
-                    self.settings.widget_y = Some(p.y);
-                    if wctx.input(|i| i.pointer.any_released()) {
+                        .widget_x
+                        .map(|x| (x - p.x).abs() > 4.0)
+                        .unwrap_or(true)
+                        || self
+                            .settings
+                            .widget_y
+                            .map(|y| (y - p.y).abs() > 4.0)
+                            .unwrap_or(true);
+                    if changed && p.x > -4000.0 && p.y > -4000.0 {
+                        self.settings.widget_x = Some(p.x);
+                        self.settings.widget_y = Some(p.y);
                         let _ = config::save_settings(&self.settings);
                     }
                 }
@@ -1774,6 +1779,6 @@ impl eframe::App for OptimizerApp {
                 });
         }
 
-        ctx.request_repaint_after(Duration::from_millis(250));
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 }
