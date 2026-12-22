@@ -708,7 +708,7 @@ impl OptimizerApp {
         let w_size = if self.widget_minimized {
             Vec2::new(206.0, 38.0)
         } else {
-            Vec2::new(112.0, 512.0)
+            Vec2::new(110.0, 492.0)
         };
         let mut builder = ViewportBuilder::default()
             .with_title("Widget Optimizador PC")
@@ -740,20 +740,12 @@ impl OptimizerApp {
                 self.widget_resize_pending = false;
             }
 
-            // Paint solid widget background across the entire viewport rect (zero black strip)
-            let full_rect = wctx.screen_rect();
-            wctx.layer_painter(egui::LayerId::background()).rect_filled(
-                full_rect,
-                Rounding::ZERO,
-                WIDGET_BG,
-            );
-
-            // Clean borderless panel matching DWM rounded corners (no black triangles, no ghost titlebar)
+            // Force clean dark glass surface across the entire viewport (including borders)
             let panel_frame = egui::Frame::none()
                 .fill(WIDGET_BG)
                 .stroke(Stroke::new(1.0_f32, WIDGET_BORDER))
                 .rounding(Rounding::ZERO)
-                .inner_margin(egui::Margin::symmetric(8.0, 6.0));
+                .inner_margin(egui::Margin::symmetric(8.0, 8.0));
 
             egui::CentralPanel::default()
                 .frame(panel_frame)
@@ -761,6 +753,8 @@ impl OptimizerApp {
                     if !self.widget_overlay_applied {
                         self.widget_overlay_applied = true;
                         apply_overlay_after = true;
+                        // Sync OS window size once on creation so OpenGL surface matches 1:1
+                        wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
                     }
                     // Top bar with crisp vector buttons
                     ui.horizontal(|ui| {
