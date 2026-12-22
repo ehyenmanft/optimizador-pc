@@ -104,6 +104,32 @@ pub fn enable_glass_by_title(title: &str) {
     }
 }
 
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateRoundRectRgn(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width_ellipse: i32,
+        height_ellipse: i32,
+    ) -> *mut std::ffi::c_void;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowRgn(
+        hwnd: windows::Win32::Foundation::HWND,
+        hrgn: *mut std::ffi::c_void,
+        redraw: i32,
+    ) -> i32;
+    fn GetWindowRect(
+        hwnd: windows::Win32::Foundation::HWND,
+        rect: *mut windows::Win32::Foundation::RECT,
+    ) -> i32;
+    fn GetDpiForWindow(hwnd: windows::Win32::Foundation::HWND) -> u32;
+}
+
 pub fn make_widget_overlay_by_title(title: &str) {
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -115,13 +141,49 @@ pub fn make_widget_overlay_by_title(title: &str) {
                     GWL_EXSTYLE,
                     ex | (WS_EX_TOOLWINDOW.0 as i32) | (WS_EX_NOACTIVATE.0 as i32),
                 );
-                let corner: i32 = 2;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(33),
-                    &corner as *const _ as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
+                // True frosted glass blur inside the widget
+                let mut accent = AccentPolicy {
+                    accent_state: 3,
+                    accent_flags: 0,
+                    gradient_color: 0,
+                    animation_id: 0,
+                };
+                let mut data = WindowCompositionAttribData {
+                    attribute: 19,
+                    data: &mut accent as *mut _ as *mut _,
+                    size_of_data: std::mem::size_of::<AccentPolicy>(),
+                };
+                let _ = call_set_window_composition_attribute(hwnd, &mut data);
+                apply_round_region(hwnd, 16.0);
+            }
+        }
+    }
+}
+
+pub fn update_widget_round_region_by_title(title: &str) {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
+            if !hwnd.0.is_null() {
+                apply_round_region(hwnd, 16.0);
+            }
+        }
+    }
+}
+
+unsafe fn apply_round_region(hwnd: windows::Win32::Foundation::HWND, radius_logical: f32) {
+    let mut rc = windows::Win32::Foundation::RECT::default();
+    if GetWindowRect(hwnd, &mut rc) != 0 {
+        let w = rc.right - rc.left;
+        let h = rc.bottom - rc.top;
+        if w > 0 && h > 0 {
+            let dpi = GetDpiForWindow(hwnd);
+            let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+            let ellipse = (radius_logical * 2.0 * scale).round() as i32;
+            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, ellipse, ellipse);
+            if !rgn.is_null() {
+                // System owns `rgn` after SetWindowRgn succeeds
+                let _ = SetWindowRgn(hwnd, rgn, 1);
             }
         }
     }

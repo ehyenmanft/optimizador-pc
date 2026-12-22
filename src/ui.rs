@@ -65,8 +65,8 @@ const PIE_ALERT: Color32 = Color32::from_rgb(239, 68, 68);
 const PIE_TRACK: Color32 = rgba(255, 255, 255, 36);
 const PIE_INNER_BG: Color32 = rgba(0, 0, 0, 56);
 
-const WIDGET_BG: Color32 = rgba(14, 19, 28, 224);
-const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 52);
+const WIDGET_BG: Color32 = rgba(14, 19, 28, 178);
+const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 48);
 
 enum BgMsg {
     Log(String),
@@ -717,6 +717,7 @@ impl OptimizerApp {
 
         let vp_id = ViewportId::from_hash_of("optimizador_widget");
         let need_resize = self.widget_resize_pending;
+        let mut region_needs_refresh = false;
         ctx.show_viewport_immediate(vp_id, builder, |wctx, _class| {
             if wctx.input(|i| i.viewport().close_requested()) {
                 self.exit_app(ctx);
@@ -725,6 +726,7 @@ impl OptimizerApp {
             if need_resize {
                 wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
                 self.widget_resize_pending = false;
+                region_needs_refresh = true;
             }
 
             // Fully transparent root panel so rounded corners never show black squares
@@ -913,6 +915,9 @@ impl OptimizerApp {
                 }
             }
         });
+        if region_needs_refresh {
+            win32::update_widget_round_region_by_title("Widget Optimizador PC");
+        }
     }
 
     fn metric_card(ui: &mut egui::Ui, title: &str, big: &str, pct: f32, sub: &str, alert: bool) {
