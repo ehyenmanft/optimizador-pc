@@ -2,22 +2,22 @@ use crate::autostart;
 use crate::config;
 use crate::hardware;
 use crate::models::{
-    format_gb, format_rate, Backup, HwFacts, Page, ProcessRow, Settings, StartupItem,
-    TelemetrySnapshot, APP_VERSION,
+    format_gb, Backup, HwFacts, Page, ProcessRow, Settings, StartupItem, TelemetrySnapshot,
+    APP_VERSION,
 };
 use crate::processes;
 use crate::startup;
 use crate::telemetry::TelemetryWorker;
 use crate::tray::{AppTray, TrayAction};
 use crate::tweaks;
+use crate::widget_win32::{WidgetEvent, WidgetHandle};
 use crate::win32::{self, SingleInstance};
 use chrono::Local;
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, RichText, Rounding,
-    Sense, Stroke, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    Sense, Stroke, Vec2, ViewportCommand,
 };
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::TAU;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -55,18 +55,7 @@ const TEXT_NAV: Color32 = Color32::from_rgb(201, 209, 219);
 const TEXT_SEC: Color32 = Color32::from_rgb(154, 164, 178);
 const TEXT_MUTED: Color32 = Color32::from_rgb(94, 104, 120);
 
-const PIE_CPU: Color32 = Color32::from_rgb(118, 185, 0);
-const PIE_RAM: Color32 = Color32::from_rgb(56, 189, 248);
-const PIE_GPU: Color32 = Color32::from_rgb(167, 139, 250);
-const PIE_TEMP: Color32 = Color32::from_rgb(245, 158, 11);
-const PIE_DISK: Color32 = Color32::from_rgb(20, 184, 166);
-const PIE_WARN: Color32 = Color32::from_rgb(245, 158, 11);
 const PIE_ALERT: Color32 = Color32::from_rgb(239, 68, 68);
-const PIE_TRACK: Color32 = rgba(255, 255, 255, 36);
-const PIE_INNER_BG: Color32 = rgba(0, 0, 0, 56);
-
-const WIDGET_BG: Color32 = Color32::from_rgb(16, 22, 32);
-const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 38);
 
 enum BgMsg {
     Log(String),
@@ -108,15 +97,12 @@ pub struct OptimizerApp {
     last_game_check: Instant,
     last_tray_tip: Instant,
     last_tray_tip_text: String,
-    widget_minimized: bool,
-    widget_resize_pending: bool,
-    widget_purge_busy: bool,
-    widget_purge_label: String,
+    widget: WidgetHandle,
+    widget_rx: Receiver<WidgetEvent>,
     widget_purge_until: Option<Instant>,
     exiting: bool,
     hidden_to_tray: bool,
     glass_applied: bool,
-    widget_overlay_applied: bool,
 }
 
 impl OptimizerApp {
@@ -132,6 +118,14 @@ impl OptimizerApp {
         let backup = config::load_backup();
         let tray = AppTray::new(settings.widget, cc.egui_ctx.clone()).ok();
         let telemetry = TelemetryWorker::start();
+        let (widget_tx, widget_rx) = mpsc::channel();
+        let init_pos = settings.widget_x.zip(settings.widget_y);
+        let widget = WidgetHandle::start(
+            std::sync::Arc::clone(&telemetry.snapshot),
+            settings.widget,
+            init_pos,
+            widget_tx,
+        );
         let (bg_tx, bg_rx) = mpsc::channel();
 
         let (volume_pct, muted, audio_ok) = match win32::get_master_volume() {
@@ -172,15 +166,12 @@ impl OptimizerApp {
             last_game_check: Instant::now(),
             last_tray_tip: Instant::now(),
             last_tray_tip_text: String::new(),
-            widget_minimized: false,
-            widget_resize_pending: false,
-            widget_purge_busy: false,
-            widget_purge_label: "Liberar".to_string(),
+            widget,
+            widget_rx,
             widget_purge_until: None,
             exiting: false,
             hidden_to_tray: start_minimized,
             glass_applied: false,
-            widget_overlay_applied: false,
         };
 
         app.log(format!("Optimizador PC {APP_VERSION} iniciado."));
@@ -268,28 +259,6 @@ impl OptimizerApp {
         painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
     }
 
-    fn widget_icon_button(ui: &mut egui::Ui, tooltip: &str, draw: impl FnOnce(&egui::Painter, Pos2, Color32)) -> bool {
-        let size = Vec2::new(24.0, 20.0);
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-        if resp.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                Rounding::same(5.0),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-            );
-        }
-        let col = if resp.hovered() { TEXT_PRI } else { TEXT_SEC };
-        draw(ui.painter(), rect.center(), col);
-        resp.on_hover_text(tooltip).clicked()
-    }
-
-    fn paint_down_arrow(painter: &egui::Painter, center: Pos2, color: Color32) {
-        let stroke = Stroke::new(1.4_f32, color);
-        painter.line_segment([Pos2::new(center.x, center.y - 4.0), Pos2::new(center.x, center.y + 3.5)], stroke);
-        painter.line_segment([Pos2::new(center.x - 3.0, center.y + 1.0), Pos2::new(center.x, center.y + 4.0)], stroke);
-        painter.line_segment([Pos2::new(center.x + 3.0, center.y + 1.0), Pos2::new(center.x, center.y + 4.0)], stroke);
-    }
-
     fn log(&mut self, msg: impl Into<String>) {
         let ts = Local::now().format("%H:%M:%S");
         self.logs.push(format!("[{ts}] {}", msg.into()));
@@ -329,11 +298,7 @@ impl OptimizerApp {
 
     fn trigger_purge(&mut self, from_widget: bool) {
         if from_widget {
-            if self.widget_purge_busy {
-                return;
-            }
-            self.widget_purge_busy = true;
-            self.widget_purge_label = "Liberando".to_string();
+            self.widget.set_purge_state(true, "Liberando");
         }
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
@@ -409,6 +374,7 @@ impl OptimizerApp {
 
     fn exit_app(&mut self, ctx: &egui::Context) {
         self.exiting = true;
+        self.widget.stop();
         win32::hide_window_by_title("Widget Optimizador PC");
         win32::hide_window_by_title("Optimizador PC");
         self.disable_turbo();
@@ -442,27 +408,50 @@ impl OptimizerApp {
                             let mb = freed as f64 / (1024.0 * 1024.0);
                             self.log(format!("Memoria en espera liberada: {mb:.0} MB pasaron a memoria libre."));
                             if from_widget {
-                                self.widget_purge_label = format!("+{}", format_gb(freed));
+                                self.widget.set_purge_state(false, format!("+{}", format_gb(freed)));
                             }
                         }
                         Err(code) => {
                             self.log(format!("No se pudo liberar memoria en espera (código 0x{code:X})."));
                             if from_widget {
-                                self.widget_purge_label = "Error".to_string();
+                                self.widget.set_purge_state(false, "Error");
                             }
                         }
                     }
                     if from_widget {
-                        self.widget_purge_busy = false;
                         self.widget_purge_until = Some(Instant::now() + Duration::from_secs(4));
                     }
                 }
             }
         }
 
+        // Poll native Win32 widget events
+        let mut w_events = Vec::new();
+        while let Ok(ev) = self.widget_rx.try_recv() {
+            w_events.push(ev);
+        }
+        for ev in w_events {
+            match ev {
+                WidgetEvent::OpenMain => self.show_main(ctx),
+                WidgetEvent::PurgeRam => self.trigger_purge(true),
+                WidgetEvent::CloseWidget => {
+                    self.settings.widget = false;
+                    if let Some(ref t) = self.tray {
+                        t.set_widget(false);
+                    }
+                    self.save_settings();
+                }
+                WidgetEvent::Moved(x, y) => {
+                    self.settings.widget_x = Some(x);
+                    self.settings.widget_y = Some(y);
+                    self.save_settings();
+                }
+            }
+        }
+
         if let Some(until) = self.widget_purge_until {
             if Instant::now() >= until {
-                self.widget_purge_label = "Liberar".to_string();
+                self.widget.set_purge_state(false, "Liberar");
                 self.widget_purge_until = None;
             }
         }
@@ -495,6 +484,7 @@ impl OptimizerApp {
                 TrayAction::ToggleWidget => {
                     let next = !self.settings.widget;
                     self.settings.widget = next;
+                    self.widget.set_visible(next);
                     if let Some(ref t) = self.tray {
                         t.set_widget(next);
                     }
@@ -634,306 +624,6 @@ impl OptimizerApp {
             .rounding(Rounding::same(14.0))
             .inner_margin(egui::Margin::same(16.0))
             .show(ui, add_contents)
-    }
-
-    fn draw_pie(
-        ui: &mut egui::Ui,
-        pct: Option<f32>,
-        label_val: &str,
-        title: &str,
-        base_color: Color32,
-        warn_at: f32,
-        alert_at: f32,
-    ) -> egui::Response {
-        let size = Vec2::new(48.0, 48.0);
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-        let p = ui.painter();
-        let center = rect.center();
-        let radius = 19.5;
-
-        // Concentric glass ring track
-        p.circle_filled(center, radius, PIE_INNER_BG);
-        p.circle_stroke(center, radius, Stroke::new(5.5_f32, PIE_TRACK));
-
-        if let Some(raw) = pct {
-            if raw >= 1.0 {
-                let v = raw.clamp(1.0, 100.0);
-                let color = if v >= alert_at {
-                    PIE_ALERT
-                } else if v >= warn_at {
-                    PIE_WARN
-                } else {
-                    base_color
-                };
-                let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 52);
-                let sweep = (v / 100.0) * TAU;
-                let steps = ((sweep / TAU) * 56.0).ceil().max(4.0) as usize;
-                let start = -std::f32::consts::FRAC_PI_2;
-                let mut arc_pts = Vec::with_capacity(steps + 1);
-                let mut mesh = egui::Mesh::default();
-                let c_idx = mesh.vertices.len() as u32;
-                mesh.colored_vertex(center, fill);
-                for i in 0..=steps {
-                    let a = start + sweep * (i as f32 / steps as f32);
-                    let ax = center.x + radius * a.cos();
-                    let ay = center.y + radius * a.sin();
-                    arc_pts.push(Pos2::new(ax, ay));
-                    let fx = center.x + (radius - 3.0) * a.cos();
-                    let fy = center.y + (radius - 3.0) * a.sin();
-                    mesh.colored_vertex(Pos2::new(fx, fy), fill);
-                    if i > 0 {
-                        mesh.add_triangle(c_idx, c_idx + i as u32, c_idx + i as u32 + 1);
-                    }
-                }
-                p.add(egui::Shape::mesh(mesh));
-                p.add(egui::Shape::line(arc_pts, Stroke::new(5.5_f32, color)));
-            }
-        }
-
-        p.text(
-            center,
-            egui::Align2::CENTER_CENTER,
-            label_val,
-            FontId::proportional(10.5),
-            TEXT_PRI,
-        );
-        ui.label(RichText::new(title).size(9.5).color(TEXT_SEC).strong());
-        resp
-    }
-
-    fn show_widget_viewport(&mut self, ctx: &egui::Context, snap: &TelemetrySnapshot) {
-        if !self.settings.widget {
-            return;
-        }
-        let w_size = if self.widget_minimized {
-            Vec2::new(206.0, 38.0)
-        } else {
-            Vec2::new(110.0, 492.0)
-        };
-        let mut builder = ViewportBuilder::default()
-            .with_title("Widget Optimizador PC")
-            .with_inner_size(w_size)
-            .with_decorations(false)
-            .with_transparent(false)
-            .with_always_on_top()
-            .with_resizable(false)
-            .with_taskbar(false);
-
-        // Set initial position ONLY once when the viewport is first created!
-        // Passing with_position every frame creates an oscillation/tremble loop with outer_rect.
-        if !self.widget_overlay_applied {
-            if let (Some(x), Some(y)) = (self.settings.widget_x, self.settings.widget_y) {
-                builder = builder.with_position(Pos2::new(x, y));
-            }
-        }
-
-        let vp_id = ViewportId::from_hash_of("optimizador_widget");
-        let need_resize = self.widget_resize_pending;
-        let mut apply_overlay_after = false;
-        ctx.show_viewport_immediate(vp_id, builder, |wctx, _class| {
-            if wctx.input(|i| i.viewport().close_requested()) {
-                self.exit_app(ctx);
-                return;
-            }
-            if need_resize {
-                wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
-                self.widget_resize_pending = false;
-            }
-
-            // Force clean dark glass surface across the entire viewport (including borders)
-            let panel_frame = egui::Frame::none()
-                .fill(WIDGET_BG)
-                .stroke(Stroke::new(1.0_f32, WIDGET_BORDER))
-                .rounding(Rounding::ZERO)
-                .inner_margin(egui::Margin::symmetric(8.0, 8.0));
-
-            egui::CentralPanel::default()
-                .frame(panel_frame)
-                .show(wctx, |ui| {
-                    if !self.widget_overlay_applied {
-                        self.widget_overlay_applied = true;
-                        apply_overlay_after = true;
-                        // Sync OS window size once on creation so OpenGL surface matches 1:1
-                        wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
-                    }
-                    // Top bar with crisp vector buttons
-                    ui.horizontal(|ui| {
-                        if self.widget_minimized {
-                            ui.label(
-                                RichText::new(format!(
-                                    "CPU {:.0}% · RAM {:.0}%",
-                                    snap.cpu_pct, snap.ram_pct
-                                ))
-                                .size(10.5)
-                                .color(Color32::from_rgb(183, 240, 81))
-                                .strong(),
-                            );
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            // Close button (X)
-                            if Self::widget_icon_button(
-                                ui,
-                                "Cerrar widget (vuelve desde la bandeja)",
-                                |p, c, col| {
-                                    let st = Stroke::new(1.4_f32, col);
-                                    p.line_segment([Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], st);
-                                    p.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)], st);
-                                },
-                            ) {
-                                self.settings.widget = false;
-                                if let Some(ref t) = self.tray {
-                                    t.set_widget(false);
-                                }
-                                self.save_settings();
-                            }
-                            // Minimize / Restore button
-                            let is_min = self.widget_minimized;
-                            if Self::widget_icon_button(
-                                ui,
-                                if is_min { "Restaurar" } else { "Minimizar" },
-                                |p, c, col| {
-                                    let st = Stroke::new(1.3_f32, col);
-                                    if is_min {
-                                        p.rect_stroke(Rect::from_center_size(c, Vec2::new(8.0, 8.0)), Rounding::same(1.0), st);
-                                    } else {
-                                        p.line_segment([Pos2::new(c.x - 4.5, c.y + 1.0), Pos2::new(c.x + 4.5, c.y + 1.0)], st);
-                                    }
-                                },
-                            ) {
-                                self.widget_minimized = !self.widget_minimized;
-                                self.widget_resize_pending = true;
-                            }
-                            // Open main panel button
-                            if Self::widget_icon_button(
-                                ui,
-                                "Abrir panel principal",
-                                |p, c, col| {
-                                    let st = Stroke::new(1.3_f32, col);
-                                    p.rect_stroke(Rect::from_center_size(Pos2::new(c.x - 0.5, c.y + 0.5), Vec2::new(8.0, 8.0)), Rounding::same(1.0), st);
-                                    p.line_segment([Pos2::new(c.x - 1.0, c.y + 1.0), Pos2::new(c.x + 4.5, c.y - 4.5)], st);
-                                    p.line_segment([Pos2::new(c.x + 1.0, c.y - 4.5), Pos2::new(c.x + 4.5, c.y - 4.5)], st);
-                                    p.line_segment([Pos2::new(c.x + 4.5, c.y - 4.5), Pos2::new(c.x + 4.5, c.y - 1.0)], st);
-                                },
-                            ) {
-                                self.show_main(ctx);
-                            }
-                        });
-                    });
-
-                    // Drag widget smoothly using drag_started (never spams StartDrag every frame!)
-                    let drag_resp = ui.interact(
-                        ui.max_rect(),
-                        egui::Id::new("widget_bg_drag"),
-                        Sense::drag(),
-                    );
-                    if drag_resp.drag_started() {
-                        wctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
-
-                    if !self.widget_minimized {
-                        ui.add_space(2.0);
-                        ui.vertical_centered(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            Self::draw_pie(ui, Some(snap.cpu_pct), &format!("{:.0}%", snap.cpu_pct), "CPU", PIE_CPU, 78.0, 90.0);
-                            ui.add_space(3.0);
-                            Self::draw_pie(ui, Some(snap.ram_pct), &format!("{:.0}%", snap.ram_pct), "RAM", PIE_RAM, 80.0, 92.0);
-                            ui.add_space(3.0);
-                            let gpu_lbl = snap.gpu_pct.map(|g| format!("{g:.0}%")).unwrap_or_else(|| "N/D".to_string());
-                            Self::draw_pie(ui, snap.gpu_pct, &gpu_lbl, "GPU", PIE_GPU, 80.0, 92.0)
-                                .on_hover_text(format!("Memoria GPU: {}", format_gb(snap.gpu_mem_bytes)));
-                            ui.add_space(3.0);
-                            let tmp_lbl = snap.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "N/D".to_string());
-                            let tmp_tip = if snap.temp_c.is_some() {
-                                format!("Fuente: {}", snap.temp_source)
-                            } else {
-                                "Sensor no expuesto por el hardware".to_string()
-                            };
-                            Self::draw_pie(ui, snap.temp_c, &tmp_lbl, "TEMP", PIE_TEMP, 72.0, 84.0)
-                                .on_hover_text(tmp_tip);
-                            ui.add_space(3.0);
-                            let disk_lbl = if snap.disk_total_bytes > 0 {
-                                format!("{:.0}%", snap.disk_pct)
-                            } else {
-                                "--%".to_string()
-                            };
-                            let disk_pct = if snap.disk_total_bytes > 0 { Some(snap.disk_pct) } else { None };
-                            Self::draw_pie(ui, disk_pct, &disk_lbl, "DISCOS", PIE_DISK, 80.0, 90.0)
-                                .on_hover_text(&snap.disks_summary);
-
-                            ui.add_space(4.0);
-                            let (sep_r, _) = ui.allocate_exact_size(Vec2::new(72.0, 1.0), Sense::hover());
-                            ui.painter().rect_filled(sep_r, Rounding::ZERO, DIVIDER);
-                            ui.add_space(3.0);
-
-                            // Compact network rate with vector down arrow
-                            let rate_str = format_rate(snap.net_down_bps);
-                            let net_resp = ui.horizontal(|ui| {
-                                ui.add_space(10.0);
-                                let (ar, _) = ui.allocate_exact_size(Vec2::new(10.0, 12.0), Sense::hover());
-                                Self::paint_down_arrow(ui.painter(), ar.center(), TEXT_SEC);
-                                ui.label(RichText::new(&rate_str).size(9.5).color(TEXT_SEC));
-                            }).response;
-                            net_resp.on_hover_text(format!(
-                                "Descarga: {} · Subida: {}",
-                                format_rate(snap.net_down_bps),
-                                format_rate(snap.net_up_bps)
-                            ));
-
-                            ui.add_space(4.0);
-
-                            // Pulsing green RAM purge button with vector lightning bolt
-                            let btn_size = Vec2::new(36.0, 36.0);
-                            let (brect, bresp) = ui.allocate_exact_size(btn_size, Sense::click());
-                            let bp = ui.painter();
-                            bp.circle_filled(brect.center(), 17.0, Color32::from_rgb(11, 14, 20));
-                            bp.circle_stroke(brect.center(), 17.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58)));
-                            let cap_r = if self.widget_purge_busy || bresp.is_pointer_button_down_on() {
-                                12.0
-                            } else {
-                                13.5
-                            };
-                            let cap_col = if bresp.hovered() {
-                                ACCENT_BRIGHT
-                            } else {
-                                ACCENT
-                            };
-                            bp.circle_filled(brect.center(), cap_r, cap_col);
-                            Self::paint_bolt(bp, brect.center(), 8.0, Color32::from_rgb(14, 20, 6));
-                            if bresp.on_hover_text("Liberar RAM caché (memoria en espera)").clicked() {
-                                self.trigger_purge(true);
-                            }
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(&self.widget_purge_label).size(9.5).color(TEXT_SEC));
-                        });
-                    }
-                });
-
-            // Only save position once when pointer is released after dragging (never every frame!)
-            if wctx.input(|i| i.pointer.any_released()) {
-                if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
-                    let p = outer.min;
-                    let changed = self
-                        .settings
-                        .widget_x
-                        .map(|x| (x - p.x).abs() > 4.0)
-                        .unwrap_or(true)
-                        || self
-                            .settings
-                            .widget_y
-                            .map(|y| (y - p.y).abs() > 4.0)
-                            .unwrap_or(true);
-                    if changed && p.x > -4000.0 && p.y > -4000.0 {
-                        self.settings.widget_x = Some(p.x);
-                        self.settings.widget_y = Some(p.y);
-                        let _ = config::save_settings(&self.settings);
-                    }
-                }
-            }
-        });
-        if apply_overlay_after {
-            win32::make_widget_overlay_by_title("Widget Optimizador PC");
-        }
     }
 
     fn metric_card(ui: &mut egui::Ui, title: &str, big: &str, pct: f32, sub: &str, alert: bool) {
@@ -1579,6 +1269,7 @@ impl OptimizerApp {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if Self::toggle_switch(ui, &mut self.settings.widget, true) {
+                    self.widget.set_visible(self.settings.widget);
                     if let Some(ref t) = self.tray {
                         t.set_widget(self.settings.widget);
                     }
@@ -1650,8 +1341,6 @@ impl eframe::App for OptimizerApp {
         }
 
         let snap = self.telemetry.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
-
-        self.show_widget_viewport(ctx, &snap);
 
         if !self.hidden_to_tray {
             // Left sidebar

@@ -97,6 +97,27 @@ fn media_type_name(code: u16) -> &'static str {
     }
 }
 
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "PascalCase")]
+struct MsftPartition {
+    disk_number: Option<u32>,
+    drive_letter: Option<char>,
+}
+
+fn find_system_disk_number(storage_wmi: &WMIConnection) -> Option<u32> {
+    let sys_letter = std::env::var("SystemDrive")
+        .ok()
+        .and_then(|s| s.chars().next())
+        .map(|c| c.to_ascii_uppercase())?;
+    let parts: Vec<MsftPartition> = storage_wmi
+        .raw_query("SELECT DiskNumber, DriveLetter FROM MSFT_Partition")
+        .unwrap_or_default();
+    parts
+        .into_iter()
+        .find(|p| p.drive_letter.map(|c| c.to_ascii_uppercase()) == Some(sys_letter))
+        .and_then(|p| p.disk_number)
+}
+
 fn bus_type_name(code: u16) -> &'static str {
     match code {
         1 => "SCSI",
@@ -268,6 +289,7 @@ pub fn analyze_hardware() -> HwFacts {
     // Disks (Storage WMI namespace)
     let mut disk_lines = Vec::new();
     if let Ok(storage_wmi) = WMIConnection::with_namespace_path(r"root\Microsoft\Windows\Storage", com) {
+        let sys_disk_num = find_system_disk_number(&storage_wmi);
         let disks: Vec<MsftPhysicalDisk> = storage_wmi
             .raw_query("SELECT FriendlyName, MediaType, BusType, Size, DeviceId FROM MSFT_PhysicalDisk")
             .unwrap_or_default();
@@ -276,7 +298,12 @@ pub fn analyze_hardware() -> HwFacts {
             let mtype = d.media_type.unwrap_or(0);
             let btype = d.bus_type.unwrap_or(0);
             let size = d.size.unwrap_or(0);
-            if mtype == 3 && d.device_id.as_deref() == Some("0") {
+            let dev_num = d.device_id.as_deref().and_then(|s| s.parse::<u32>().ok());
+            let is_sys = match (sys_disk_num, dev_num) {
+                (Some(sn), Some(dn)) => sn == dn,
+                _ => dev_num == Some(0),
+            };
+            if mtype == 3 && is_sys {
                 hw.sys_hdd = true;
             }
             disk_lines.push(format!(

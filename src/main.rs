@@ -10,6 +10,7 @@ mod telemetry;
 mod tray;
 mod tweaks;
 mod ui;
+mod widget_win32;
 mod win32;
 
 use eframe::egui::{IconData, Vec2, ViewportBuilder};

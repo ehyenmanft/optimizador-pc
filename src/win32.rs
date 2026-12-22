@@ -15,9 +15,7 @@ use windows::Win32::System::Threading::{
     HIGH_PRIORITY_CLASS, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, SW_SHOWNORMAL, WS_EX_TOOLWINDOW,
-};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_SHOWNORMAL};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 
 #[repr(C)]
@@ -114,40 +112,6 @@ pub fn hide_window_by_title(title: &str) {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
             if !hwnd.0.is_null() {
                 let _ = ShowWindow(hwnd, 0); // SW_HIDE
-            }
-        }
-    }
-}
-
-/// Applies only clean, conflict-free attributes to the widget (NO SetWindowRgn,
-/// NO ACCENT_ENABLE_BLURBEHIND, NO WS_EX_NOACTIVATE) so Windows never falls back
-/// to the legacy white caption bar.
-pub fn make_widget_overlay_by_title(title: &str) {
-    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
-            if !hwnd.0.is_null() {
-                // Dark mode + rounded corners on Win11
-                let dark: i32 = 1;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    &dark as *const _ as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-                let corner: i32 = 2; // DWMWCP_ROUND
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(33),
-                    &corner as *const _ as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-                // Keep widget out of Alt+Tab only
-                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
-                let target_ex = ex | (WS_EX_TOOLWINDOW.0 as i32);
-                if target_ex != ex {
-                    SetWindowLongW(hwnd, GWL_EXSTYLE, target_ex);
-                }
             }
         }
     }

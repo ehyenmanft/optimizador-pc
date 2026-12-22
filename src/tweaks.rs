@@ -363,29 +363,36 @@ pub fn restart_audio_services() -> Result<String, String> {
 }
 
 fn set_auto_pagefile() -> Result<String, String> {
-    run_hidden(
-        "wmic",
-        &[
-            "computersystem",
-            "where",
-            "name='%COMPUTERNAME%'",
-            "set",
-            "AutomaticManagedPagefile=True",
-        ],
-    )
-    .map(|_| "Archivo de paginación administrado por Windows (aplica tras reiniciar).".to_string())
-    .or_else(|_| {
-        // Fallback via PowerShell CIM if wmic is absent on newer Win11 builds
+    let pc_name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let wmic_res = if !pc_name.is_empty() {
+        let where_clause = format!("name='{pc_name}'");
         run_hidden(
-            "powershell",
+            "wmic",
             &[
-                "-NoProfile",
-                "-Command",
-                "$cs = Get-CimInstance Win32_ComputerSystem; if (-not $cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true } }",
+                "computersystem",
+                "where",
+                &where_clause,
+                "set",
+                "AutomaticManagedPagefile=True",
             ],
         )
+    } else {
+        Err("COMPUTERNAME no definido".to_string())
+    };
+    wmic_res
         .map(|_| "Archivo de paginación administrado por Windows (aplica tras reiniciar).".to_string())
-    })
+        .or_else(|_| {
+            // Fallback via PowerShell CIM if wmic is absent on newer Win11 builds
+            run_hidden(
+                "powershell",
+                &[
+                    "-NoProfile",
+                    "-Command",
+                    "$cs = Get-CimInstance Win32_ComputerSystem; if (-not $cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true } }",
+                ],
+            )
+            .map(|_| "Archivo de paginación administrado por Windows (aplica tras reiniciar).".to_string())
+        })
 }
 
 pub fn undo_optimizations(backup: &mut Backup) -> Result<String, String> {
