@@ -1,29 +1,33 @@
-# Optimizador PC
+# Optimizador PC (Rust v5.0)
 
-Herramienta para Windows 10/11 en PowerShell y WPF, con interfaz glass y bandeja del sistema.
+Herramienta nativa para Windows 10/11 reescrita completamente en **Rust**, con interfaz oscura estilo glass (`eframe` / `egui`), bandeja del sistema y widget flotante con gráficos de torta.
 
-- Panel en vivo (CPU, RAM, memoria de GPU, disco) y Modo Turbo
-- Widget flotante: CPU, RAM y red en tiempo real, con pulsador para liberar la RAM caché
-- Diagnóstico de hardware y de dual channel de la RAM
-- Ajustes de rendimiento reversibles (guarda un respaldo de los valores originales)
-- Procesos, programas de arranque y juegos con impulso automático
-- Audio: volumen, silencio y mejoras
+## Características
+
+- **Panel en vivo**: CPU, RAM, GPU, disco del sistema y Modo Turbo con telemetría en segundo plano sin bloqueos.
+- **Widget flotante vertical**: gráficos de torta concéntricos (CPU, RAM, GPU, temperatura y discos), velocidad de red y pulsador rápido para liberar la RAM caché (`NtSetSystemInformation`).
+- **Sistema y dual channel**: diagnóstico de hardware mediante WMI, estado de RAM (single/dual channel, XMP/EXPO), optimización de disco C: y creación de puntos de restauración.
+- **Optimización reversible**: ajustes de rendimiento con respaldo en `optimizador_respaldo.json` (compatible con versiones anteriores) y botón para revertir cambios.
+- **Procesos y Arranque**: cierra procesos por consumo de RAM, aplica prioridad alta y habilita/deshabilita programas de inicio mediante `StartupApproved`.
+- **Mis juegos**: detección automática de juegos abiertos para aplicar prioridad alta y Modo Turbo.
+- **Audio**: control directo de volumen maestro y silencio (Core Audio COM), desactivación de ducking en llamadas y reinicio de servicios de audio.
+- **Sin dependencias legacy**: un solo ejecutable nativo (`OptimizadorPC.exe`, ~3.3 MB) con manifiesto UAC integrado.
+
+## Compilar
+
+Requisitos: Rust toolchain (MSVC en Windows).
+
+```bash
+cargo build --release
+```
+
+El ejecutable optimizado se genera en `target\release\OptimizadorPC.exe`.
 
 ## Instalar
 
-Ejecuta `Instalar_OptimizadorPC.bat`. Pide permisos de administrador, instala en
-`%LOCALAPPDATA%\Programs\OptimizadorPC` y crea accesos directos en el Escritorio y el menú Inicio.
-
-Para usarlo sin instalar, ejecuta `Iniciar.bat`. Si no abre, `Iniciar (diagnostico).bat` deja la consola visible con el error.
-
-## Probar
-
-```bash
-powershell -NoProfile -ExecutionPolicy Bypass -File Probar-Widget.ps1
-```
+Copia `target\release\OptimizadorPC.exe` en `%LOCALAPPDATA%\Programs\OptimizadorPC\` y crea un acceso directo apuntando al binario. Para inicio automático con Windows, actívalo desde la pestaña **Ajustes**.
 
 ## Notas
 
-- `Instalar_OptimizadorPC.bat` lleva una copia del programa incrustada en base64 al final. Si cambias `OptimizadorPC.ps1`, hay que regenerarla.
-- `OptimizadorPC.ps1` debe conservar un solo BOM UTF-8 y los `.bat` sus saltos CRLF; `.gitattributes` evita que git los altere.
-- Liberar la RAM caché requiere permisos de administrador. En discos HDD, los programas tardan más en abrirse justo después.
+- Liberar la RAM caché y modificar ajustes del sistema requiere permisos de administrador (el ejecutable los solicita automáticamente vía manifiesto UAC).
+- Los archivos de configuración (`optimizador_ajustes.json` y `optimizador_respaldo.json`) se guardan junto al ejecutable.

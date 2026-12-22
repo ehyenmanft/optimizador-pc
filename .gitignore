@@ -1,3 +1,4 @@
+/target
 optimizador_ajustes.json
 optimizador_respaldo.json
-icono.ico
+*.log
