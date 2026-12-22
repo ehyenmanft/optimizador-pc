@@ -65,7 +65,7 @@ const PIE_ALERT: Color32 = Color32::from_rgb(239, 68, 68);
 const PIE_TRACK: Color32 = rgba(255, 255, 255, 36);
 const PIE_INNER_BG: Color32 = rgba(0, 0, 0, 56);
 
-const WIDGET_BG: Color32 = rgba(14, 19, 28, 210);
+const WIDGET_BG: Color32 = rgba(14, 19, 28, 224);
 const WIDGET_BORDER: Color32 = rgba(255, 255, 255, 52);
 
 enum BgMsg {
@@ -108,6 +108,7 @@ pub struct OptimizerApp {
     last_game_check: Instant,
     last_tray_tip: Instant,
     widget_minimized: bool,
+    widget_resize_pending: bool,
     widget_purge_busy: bool,
     widget_purge_label: String,
     widget_purge_until: Option<Instant>,
@@ -170,6 +171,7 @@ impl OptimizerApp {
             last_game_check: Instant::now(),
             last_tray_tip: Instant::now(),
             widget_minimized: false,
+            widget_resize_pending: false,
             widget_purge_busy: false,
             widget_purge_label: "Liberar".to_string(),
             widget_purge_until: None,
@@ -656,25 +658,27 @@ impl OptimizerApp {
             } else {
                 base_color
             };
-            let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 46);
+            let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 52);
             let sweep = (v / 100.0) * TAU;
-            let steps = ((sweep / TAU) * 48.0).ceil().max(4.0) as usize;
+            let steps = ((sweep / TAU) * 56.0).ceil().max(4.0) as usize;
             let start = -std::f32::consts::FRAC_PI_2;
             let mut arc_pts = Vec::with_capacity(steps + 1);
-            let mut fan_pts = Vec::with_capacity(steps + 2);
-            fan_pts.push(center);
+            let mut mesh = egui::Mesh::default();
+            let c_idx = mesh.vertices.len() as u32;
+            mesh.colored_vertex(center, fill);
             for i in 0..=steps {
                 let a = start + sweep * (i as f32 / steps as f32);
-                arc_pts.push(Pos2::new(
-                    center.x + radius * a.cos(),
-                    center.y + radius * a.sin(),
-                ));
-                fan_pts.push(Pos2::new(
-                    center.x + (radius - 3.0) * a.cos(),
-                    center.y + (radius - 3.0) * a.sin(),
-                ));
+                let ax = center.x + radius * a.cos();
+                let ay = center.y + radius * a.sin();
+                arc_pts.push(Pos2::new(ax, ay));
+                let fx = center.x + (radius - 3.0) * a.cos();
+                let fy = center.y + (radius - 3.0) * a.sin();
+                mesh.colored_vertex(Pos2::new(fx, fy), fill);
+                if i > 0 {
+                    mesh.add_triangle(c_idx, c_idx + i as u32, c_idx + i as u32 + 1);
+                }
             }
-            p.add(egui::Shape::convex_polygon(fan_pts, fill, Stroke::NONE));
+            p.add(egui::Shape::mesh(mesh));
             p.add(egui::Shape::line(arc_pts, Stroke::new(5.5_f32, color)));
         }
 
@@ -712,8 +716,12 @@ impl OptimizerApp {
         }
 
         let vp_id = ViewportId::from_hash_of("optimizador_widget");
+        let need_resize = self.widget_resize_pending;
         ctx.show_viewport_immediate(vp_id, builder, |wctx, _class| {
-            wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
+            if need_resize {
+                wctx.send_viewport_cmd(ViewportCommand::InnerSize(w_size));
+                self.widget_resize_pending = false;
+            }
 
             // Fully transparent root panel so rounded corners never show black squares
             let panel_frame = egui::Frame::none()
@@ -775,6 +783,7 @@ impl OptimizerApp {
                                 },
                             ) {
                                 self.widget_minimized = !self.widget_minimized;
+                                self.widget_resize_pending = true;
                             }
                             // Open main panel button
                             if Self::widget_icon_button(
@@ -894,6 +903,9 @@ impl OptimizerApp {
                 if changed && p.x > -4000.0 && p.y > -4000.0 {
                     self.settings.widget_x = Some(p.x);
                     self.settings.widget_y = Some(p.y);
+                    if wctx.input(|i| i.pointer.any_released()) {
+                        let _ = config::save_settings(&self.settings);
+                    }
                 }
             }
         });

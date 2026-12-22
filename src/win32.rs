@@ -122,18 +122,6 @@ pub fn make_widget_overlay_by_title(title: &str) {
                     &corner as *const _ as *const _,
                     std::mem::size_of::<i32>() as u32,
                 );
-                let mut accent = AccentPolicy {
-                    accent_state: 3,
-                    accent_flags: 0,
-                    gradient_color: 0,
-                    animation_id: 0,
-                };
-                let mut data = WindowCompositionAttribData {
-                    attribute: 19,
-                    data: &mut accent as *mut _ as *mut _,
-                    size_of_data: std::mem::size_of::<AccentPolicy>(),
-                };
-                let _ = call_set_window_composition_attribute(hwnd, &mut data);
             }
         }
     }
