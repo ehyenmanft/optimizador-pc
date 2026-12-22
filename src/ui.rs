@@ -645,11 +645,11 @@ impl OptimizerApp {
         warn_at: f32,
         alert_at: f32,
     ) -> egui::Response {
-        let size = Vec2::new(52.0, 52.0);
+        let size = Vec2::new(48.0, 48.0);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter();
         let center = rect.center();
-        let radius = 21.0;
+        let radius = 19.5;
 
         // Concentric glass ring track
         p.circle_filled(center, radius, PIE_INNER_BG);
@@ -708,7 +708,7 @@ impl OptimizerApp {
         let w_size = if self.widget_minimized {
             Vec2::new(206.0, 38.0)
         } else {
-            Vec2::new(112.0, 496.0)
+            Vec2::new(112.0, 512.0)
         };
         let mut builder = ViewportBuilder::default()
             .with_title("Widget Optimizador PC")
@@ -736,12 +736,20 @@ impl OptimizerApp {
                 self.widget_resize_pending = false;
             }
 
+            // Paint solid widget background across the entire viewport rect (zero black strip)
+            let full_rect = wctx.screen_rect();
+            wctx.layer_painter(egui::LayerId::background()).rect_filled(
+                full_rect,
+                Rounding::ZERO,
+                WIDGET_BG,
+            );
+
             // Clean borderless panel matching DWM rounded corners (no black triangles, no ghost titlebar)
             let panel_frame = egui::Frame::none()
                 .fill(WIDGET_BG)
                 .stroke(Stroke::new(1.0_f32, WIDGET_BORDER))
                 .rounding(Rounding::ZERO)
-                .inner_margin(egui::Margin::symmetric(8.0, 8.0));
+                .inner_margin(egui::Margin::symmetric(8.0, 6.0));
 
             egui::CentralPanel::default()
                 .frame(panel_frame)
@@ -826,17 +834,17 @@ impl OptimizerApp {
                     }
 
                     if !self.widget_minimized {
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                         ui.vertical_centered(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             Self::draw_pie(ui, Some(snap.cpu_pct), &format!("{:.0}%", snap.cpu_pct), "CPU", PIE_CPU, 78.0, 90.0);
-                            ui.add_space(5.0);
+                            ui.add_space(3.0);
                             Self::draw_pie(ui, Some(snap.ram_pct), &format!("{:.0}%", snap.ram_pct), "RAM", PIE_RAM, 80.0, 92.0);
-                            ui.add_space(5.0);
+                            ui.add_space(3.0);
                             let gpu_lbl = snap.gpu_pct.map(|g| format!("{g:.0}%")).unwrap_or_else(|| "N/D".to_string());
                             Self::draw_pie(ui, snap.gpu_pct, &gpu_lbl, "GPU", PIE_GPU, 80.0, 92.0)
                                 .on_hover_text(format!("Memoria GPU: {}", format_gb(snap.gpu_mem_bytes)));
-                            ui.add_space(5.0);
+                            ui.add_space(3.0);
                             let tmp_lbl = snap.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "N/D".to_string());
                             let tmp_tip = if snap.temp_c.is_some() {
                                 format!("Fuente: {}", snap.temp_source)
@@ -845,7 +853,7 @@ impl OptimizerApp {
                             };
                             Self::draw_pie(ui, snap.temp_c, &tmp_lbl, "TEMP", PIE_TEMP, 72.0, 84.0)
                                 .on_hover_text(tmp_tip);
-                            ui.add_space(5.0);
+                            ui.add_space(3.0);
                             let disk_lbl = if snap.disk_total_bytes > 0 {
                                 format!("{:.0}%", snap.disk_pct)
                             } else {
@@ -855,10 +863,10 @@ impl OptimizerApp {
                             Self::draw_pie(ui, disk_pct, &disk_lbl, "DISCOS", PIE_DISK, 80.0, 90.0)
                                 .on_hover_text(&snap.disks_summary);
 
-                            ui.add_space(6.0);
+                            ui.add_space(4.0);
                             let (sep_r, _) = ui.allocate_exact_size(Vec2::new(72.0, 1.0), Sense::hover());
                             ui.painter().rect_filled(sep_r, Rounding::ZERO, DIVIDER);
-                            ui.add_space(5.0);
+                            ui.add_space(3.0);
 
                             // Compact network rate with vector down arrow
                             let rate_str = format_rate(snap.net_down_bps);
@@ -874,18 +882,18 @@ impl OptimizerApp {
                                 format_rate(snap.net_up_bps)
                             ));
 
-                            ui.add_space(6.0);
+                            ui.add_space(4.0);
 
                             // Pulsing green RAM purge button with vector lightning bolt
-                            let btn_size = Vec2::new(38.0, 38.0);
+                            let btn_size = Vec2::new(36.0, 36.0);
                             let (brect, bresp) = ui.allocate_exact_size(btn_size, Sense::click());
                             let bp = ui.painter();
-                            bp.circle_filled(brect.center(), 18.0, Color32::from_rgb(11, 14, 20));
-                            bp.circle_stroke(brect.center(), 18.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58)));
+                            bp.circle_filled(brect.center(), 17.0, Color32::from_rgb(11, 14, 20));
+                            bp.circle_stroke(brect.center(), 17.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58)));
                             let cap_r = if self.widget_purge_busy || bresp.is_pointer_button_down_on() {
-                                12.5
+                                12.0
                             } else {
-                                14.5
+                                13.5
                             };
                             let cap_col = if bresp.hovered() {
                                 ACCENT_BRIGHT
@@ -893,7 +901,7 @@ impl OptimizerApp {
                                 ACCENT
                             };
                             bp.circle_filled(brect.center(), cap_r, cap_col);
-                            Self::paint_bolt(bp, brect.center(), 8.5, Color32::from_rgb(14, 20, 6));
+                            Self::paint_bolt(bp, brect.center(), 8.0, Color32::from_rgb(14, 20, 6));
                             if bresp.on_hover_text("Liberar RAM caché (memoria en espera)").clicked() {
                                 self.trigger_purge(true);
                             }
