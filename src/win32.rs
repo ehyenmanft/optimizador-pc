@@ -127,6 +127,10 @@ extern "system" {
         hwnd: windows::Win32::Foundation::HWND,
         rect: *mut windows::Win32::Foundation::RECT,
     ) -> i32;
+    fn GetClientRect(
+        hwnd: windows::Win32::Foundation::HWND,
+        rect: *mut windows::Win32::Foundation::RECT,
+    ) -> i32;
     fn GetDpiForWindow(hwnd: windows::Win32::Foundation::HWND) -> u32;
 }
 
@@ -180,7 +184,18 @@ unsafe fn apply_round_region(hwnd: windows::Win32::Foundation::HWND, radius_logi
             let dpi = GetDpiForWindow(hwnd);
             let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
             let ellipse = (radius_logical * 2.0 * scale).round() as i32;
-            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, ellipse, ellipse);
+            // Remove any residual OS non-client top/side overhang from borderless winit init
+            let mut client = windows::Win32::Foundation::RECT::default();
+            let (left, top, right, bottom) = if GetClientRect(hwnd, &mut client) != 0 {
+                let cw = client.right - client.left;
+                let ch = client.bottom - client.top;
+                let pad_x = ((w - cw) / 2).max(0);
+                let pad_top = (h - ch - pad_x).max(0);
+                (pad_x, pad_top, pad_x + cw + 1, pad_top + ch + 1)
+            } else {
+                (0, 0, w + 1, h + 1)
+            };
+            let rgn = CreateRoundRectRgn(left, top, right, bottom, ellipse, ellipse);
             if !rgn.is_null() {
                 // System owns `rgn` after SetWindowRgn succeeds
                 let _ = SetWindowRgn(hwnd, rgn, 1);

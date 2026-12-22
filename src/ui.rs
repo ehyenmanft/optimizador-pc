@@ -116,6 +116,7 @@ pub struct OptimizerApp {
     hidden_to_tray: bool,
     glass_applied: bool,
     widget_overlay_applied: bool,
+    widget_region_frames: u8,
 }
 
 impl OptimizerApp {
@@ -179,6 +180,7 @@ impl OptimizerApp {
             hidden_to_tray: start_minimized,
             glass_applied: false,
             widget_overlay_applied: false,
+            widget_region_frames: 0,
         };
 
         app.log(format!("Optimizador PC {APP_VERSION} iniciado."));
@@ -742,6 +744,10 @@ impl OptimizerApp {
                     if !self.widget_overlay_applied {
                         win32::make_widget_overlay_by_title("Widget Optimizador PC");
                         self.widget_overlay_applied = true;
+                        self.widget_region_frames = 4;
+                    } else if self.widget_region_frames > 0 {
+                        self.widget_region_frames -= 1;
+                        win32::update_widget_round_region_by_title("Widget Optimizador PC");
                     }
                     // Top bar with crisp vector buttons
                     ui.horizontal(|ui| {
@@ -916,6 +922,7 @@ impl OptimizerApp {
             }
         });
         if region_needs_refresh {
+            self.widget_region_frames = 4;
             win32::update_widget_round_region_by_title("Widget Optimizador PC");
         }
     }
@@ -948,7 +955,10 @@ impl OptimizerApp {
         let hw_cpu = self
             .hw
             .as_ref()
-            .map(|h| format!("{} · {}", h.cpu_name, h.cpu_desc))
+            .map(|h| {
+                let short = h.cpu_desc.replace("núcleos", "C").replace("hilos", "T");
+                format!("{} · {}", h.cpu_name, short)
+            })
             .unwrap_or_else(|| "Analizando CPU...".to_string());
         let hw_gpu = self
             .hw
